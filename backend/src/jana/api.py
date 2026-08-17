@@ -1,22 +1,45 @@
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Cookie, Depends, File, HTTPException, Response, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from jana import auth
 from jana.config import Settings
-from jana.models import Interaction, Task
+from jana.models import (
+    ActionRecord,
+    CalendarEvent,
+    Interaction,
+    Objective,
+    ProgressEntry,
+    Project,
+    Task,
+    UsageRecord,
+)
 from jana.schemas import (
+    ActionMutationResponse,
     AuthStatus,
+    EntityPatch,
+    EventSummary,
     InteractionCreate,
     InteractionResponse,
     InteractionSummary,
+    ObjectiveSummary,
     PasswordInput,
+    ProgressSummary,
+    ProjectSummary,
     TaskSummary,
 )
 from jana.service import InteractionService
+from jana.voice import Synthesizer, Transcriber
 
 
-def create_api_router(get_session, settings: Settings, service: InteractionService) -> APIRouter:
+def create_api_router(
+    get_session,
+    settings: Settings,
+    service: InteractionService,
+    transcriber: Transcriber,
+    synthesizer: Synthesizer,
+) -> APIRouter:
     router = APIRouter(prefix="/api")
     require_auth = auth.auth_dependency(get_session)
 
@@ -77,6 +100,92 @@ def create_api_router(get_session, settings: Settings, service: InteractionServi
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
             ) from exc
 
+    @router.post(
+        "/voice/interactions",
+        response_model=InteractionResponse,
+        dependencies=[Depends(require_auth)],
+    )
+    async def create_voice_interaction(
+        audio: UploadFile = File(), session: Session = Depends(get_session)
+    ) -> InteractionResponse:
+        content = await audio.read(10_000_001)
+        if len(content) > 10_000_000:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail="A gravação excede o limite de 10 MB.",
+            )
+        try:
+            transcription = await run_in_threadpool(
+                transcriber.transcribe, content, audio.content_type
+            )
+            if not transcription.text:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Não consegui identificar fala nessa gravação.",
+                )
+            result = service.handle(session, transcription.text, "voice")
+            session.add(
+                UsageRecord(
+                    interaction_id=result.id,
+                    provider="google",
+                    model=(
+                        settings.google_stt_model
+                        if settings.google_cloud_project
+                        else settings.gemini_stt_model
+                    ),
+                    capability="transcription",
+                    raw_usage=transcription.usage,
+                )
+            )
+            session.commit()
+            return result
+        except HTTPException:
+            raise
+        except RuntimeError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+            ) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="O serviço de transcrição não respondeu corretamente.",
+            ) from exc
+
+    @router.post(
+        "/interactions/{interaction_id}/speech",
+        dependencies=[Depends(require_auth)],
+    )
+    def interaction_speech(
+        interaction_id: str, session: Session = Depends(get_session)
+    ) -> Response:
+        interaction = session.get(Interaction, interaction_id)
+        if not interaction or not interaction.response_text:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Resposta não encontrada."
+            )
+        try:
+            result = synthesizer.synthesize(interaction.response_text)
+        except RuntimeError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+            ) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="O serviço de voz não respondeu corretamente.",
+            ) from exc
+        session.add(
+            UsageRecord(
+                interaction_id=interaction.id,
+                provider="google",
+                model=settings.gemini_tts_model,
+                capability="synthesis",
+                raw_usage=result.usage,
+            )
+        )
+        session.commit()
+        return Response(content=result.audio, media_type=result.media_type)
+
     @router.get(
         "/interactions",
         response_model=list[InteractionSummary],
@@ -86,6 +195,16 @@ def create_api_router(get_session, settings: Settings, service: InteractionServi
         interactions = session.scalars(
             select(Interaction).order_by(Interaction.created_at.desc()).limit(50)
         ).all()
+        actions = session.scalars(
+            select(ActionRecord).where(
+                ActionRecord.interaction_id.in_([item.id for item in interactions])
+            )
+        ).all()
+        by_interaction: dict[str, list] = {}
+        for action in actions:
+            by_interaction.setdefault(action.interaction_id, []).append(
+                service.action_schema(action)
+            )
         return [
             InteractionSummary(
                 id=item.id,
@@ -93,9 +212,93 @@ def create_api_router(get_session, settings: Settings, service: InteractionServi
                 response_text=item.response_text,
                 status=item.status,
                 created_at=item.created_at,
+                actions=by_interaction.get(item.id, []),
             )
             for item in reversed(interactions)
         ]
+
+    @router.get("/events", response_model=list[EventSummary], dependencies=[Depends(require_auth)])
+    def list_events(session: Session = Depends(get_session)) -> list[CalendarEvent]:
+        return list(
+            session.scalars(
+                select(CalendarEvent).order_by(CalendarEvent.starts_at.asc()).limit(250)
+            )
+        )
+
+    @router.get(
+        "/projects", response_model=list[ProjectSummary], dependencies=[Depends(require_auth)]
+    )
+    def list_projects(session: Session = Depends(get_session)) -> list[Project]:
+        return list(session.scalars(select(Project).order_by(Project.updated_at.desc()).limit(250)))
+
+    @router.get(
+        "/objectives", response_model=list[ObjectiveSummary], dependencies=[Depends(require_auth)]
+    )
+    def list_objectives(session: Session = Depends(get_session)) -> list[Objective]:
+        return list(
+            session.scalars(select(Objective).order_by(Objective.updated_at.desc()).limit(250))
+        )
+
+    @router.get(
+        "/progress", response_model=list[ProgressSummary], dependencies=[Depends(require_auth)]
+    )
+    def list_progress(session: Session = Depends(get_session)) -> list[ProgressEntry]:
+        return list(
+            session.scalars(
+                select(ProgressEntry).order_by(ProgressEntry.created_at.desc()).limit(250)
+            )
+        )
+
+    @router.patch(
+        "/entities/{entity_type}/{entity_id}",
+        response_model=ActionMutationResponse,
+        dependencies=[Depends(require_auth)],
+    )
+    def patch_entity(
+        entity_type: str,
+        entity_id: str,
+        body: EntityPatch,
+        session: Session = Depends(get_session),
+    ) -> ActionMutationResponse:
+        try:
+            action = service.update_entity(
+                session, entity_type, entity_id, body.model_dump(exclude_unset=True)
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+            ) from exc
+        return ActionMutationResponse(action=service.action_schema(action))
+
+    @router.post(
+        "/actions/{action_id}/confirm",
+        response_model=ActionMutationResponse,
+        dependencies=[Depends(require_auth)],
+    )
+    def confirm_action(
+        action_id: str, session: Session = Depends(get_session)
+    ) -> ActionMutationResponse:
+        try:
+            action = service.confirm(session, action_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        return ActionMutationResponse(action=service.action_schema(action))
+
+    @router.post(
+        "/actions/{action_id}/undo",
+        response_model=ActionMutationResponse,
+        dependencies=[Depends(require_auth)],
+    )
+    def undo_action(
+        action_id: str, session: Session = Depends(get_session)
+    ) -> ActionMutationResponse:
+        try:
+            action = service.undo(session, action_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        return ActionMutationResponse(action=service.action_schema(action))
 
     @router.get(
         "/tasks",

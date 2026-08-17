@@ -26,12 +26,12 @@ class StubInterpreter:
 
 @pytest.fixture
 def app_factory(tmp_path: Path):
-    def _create(plan: InterpretationPlan):
+    def _create(plan: InterpretationPlan, **providers):
         settings = Settings(
             database_url=f"sqlite:///{tmp_path / 'test.db'}",
             session_hours=1,
         )
-        return create_app(settings=settings, interpreter=StubInterpreter(plan))
+        return create_app(settings=settings, interpreter=StubInterpreter(plan), **providers)
 
     return _create
 

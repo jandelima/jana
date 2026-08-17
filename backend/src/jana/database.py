@@ -1,7 +1,7 @@
 from collections.abc import Generator
 from pathlib import Path
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
@@ -43,6 +43,24 @@ def create_database_engine(settings: Settings) -> Engine:
 
 def create_session_factory(engine: Engine) -> sessionmaker[Session]:
     return sessionmaker(bind=engine, expire_on_commit=False)
+
+
+def migrate_legacy_schema(engine: Engine) -> None:
+    """Aplica somente evoluções aditivas necessárias ao protótipo local existente."""
+    if engine.dialect.name != "sqlite" or "action_records" not in inspect(engine).get_table_names():
+        return
+    columns = {column["name"] for column in inspect(engine).get_columns("action_records")}
+    additions = {
+        "inverse_payload": "JSON",
+        "confirmed_at": "DATETIME",
+        "undone_at": "DATETIME",
+    }
+    with engine.begin() as connection:
+        for name, data_type in additions.items():
+            if name not in columns:
+                connection.execute(
+                    text(f"ALTER TABLE action_records ADD COLUMN {name} {data_type}")
+                )
 
 
 def session_dependency(factory: sessionmaker[Session]):
