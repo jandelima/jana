@@ -64,8 +64,21 @@ validados apenas com texto e conversa por turnos.
   ciclo cotidiano de desenvolvimento.
 - IA inicial: Gemini, acessado no backend por meio de uma interface interna de
   provedor.
-- Modelo textual padrão do primeiro incremento: `gemini-3.6-flash`, substituível
-  pela variável `JANA_GEMINI_MODEL` sem alteração do domínio.
+- Modelo textual padrão da fase atual de desenvolvimento: `gemini-3.1-flash-lite`,
+  substituível pela variável `JANA_GEMINI_MODEL` sem alteração do domínio. A
+  escolha é deliberada e provisória: enquanto o objetivo é ver o sistema
+  funcionando, vale o modelo mais rápido que cumpre o contrato de ações. Modelos
+  mais fortes serão adotados onde a medição mostrar que fazem falta, e não por
+  antecipação.
+- Modelo multimodal padrão para transcrição de turnos curtos:
+  `gemini-3.1-flash-lite`, substituível por `JANA_GEMINI_STT_MODEL`.
+
+O schema de structured output enviado ao Gemini é construído explicitamente
+(`gemini_plan_schema`) e não derivado de `model_json_schema()` do Pydantic. O
+schema gerado pelo Pydantic descreve campos opcionais como `anyOf` com
+`format: date-time`, e nesse formato o modelo omitia sistematicamente as datas.
+Campos essenciais são declarados obrigatórios, com `""` significando "não se
+aplica", porque é isso que faz o modelo realmente emiti-los.
 
 A interface de provedor deve impedir que detalhes específicos do Gemini se
 espalhem pelo domínio da aplicação. O objetivo é permitir substituição futura,
@@ -783,7 +796,6 @@ evolução futura para um serviço continuamente executado.
 
 A interface deverá oferecer:
 
-- uma página inicial com agenda próxima, sugestões e atividades recentes;
 - acesso permanente à Jana por texto ou voz;
 - visões próprias para Agenda, Tarefas, Projetos e Objetivos;
 - busca global;
@@ -793,8 +805,42 @@ A interface deverá oferecer:
 Ao abrir Jana dentro da visão de um projeto, tarefa ou outra entidade, o item
 atual ganha peso contextual, mas não limita a memória global.
 
-O desenho exato das telas, a navegação e a identidade visual permanecem em
-aberto. A estrutura acima é uma direção funcional, não um layout definitivo.
+### 8.2. Palco único e superfícies sob demanda
+
+**Estado: Confirmado**
+
+Decidido em 17 de agosto de 2026, depois de duas tentativas rejeitadas por
+lembrarem um site com abas e um chat com barra lateral.
+
+- A tela em repouso é a Jana: o núcleo, a última coisa que ela disse, os recibos
+  das ações e uma linha discreta de resumo do dia. Nada mais é permanente.
+- Agenda, Tarefas, Projetos, Objetivos e Registro não são abas nem colunas. São
+  superfícies que aparecem sobre o palco quando chamadas e desaparecem ao
+  fechar, com `Esc` ou clique fora.
+- A chamada primária é falada: pedir para ver algo abre a superfície
+  correspondente. Existe também um conjunto discreto de ícones apagados num
+  canto, para quem preferir clicar.
+- A conversa não tem forma de chat. O histórico completo existe como uma
+  superfície chamada Registro, e não como painel permanente.
+- O alvo é um programa de computador, não uma página web: composição centrada e
+  fixa, sem rolagem no palco, sem barra de navegação, sem cabeçalho de site.
+
+Identidade visual: azul-noite frio (`#0a0e14`) com tipografia branco-gelo e um
+único acento azul claro (`#8fbee6`) reservado ao que está vivo. Âmbar
+(`#e0a35c`) sinaliza pendência, e não decoração.
+
+### 8.3. Intenção de apresentação no contrato da IA
+
+**Estado: Confirmado**
+
+Pedir para *ver* algo não é uma ação de domínio: não altera dados e não deve
+entrar no histórico auditável de ações. O plano devolvido pela IA carrega um
+campo `open_view` separado de `actions`, com um conjunto fechado de superfícies
+válidas. Valores fora desse conjunto são descartados pelo backend, para que o
+modelo não consiga inventar telas.
+
+Quando `open_view` estiver preenchido, a resposta falada deve ser breve e não
+recitar os itens, porque a tela já os mostra.
 
 ## 9. Escopo da versão 1 oficial
 
@@ -914,10 +960,19 @@ As próximas decisões incluem:
 | Sem atividade autônoma relevante com a aplicação fechada na V1 | Confirmado |
 | Google STT, Gemini textual e Gemini Flash TTS como pipeline inicial separado | Confirmado |
 | Contabilidade detalhada de tokens, áudio, chamadas e custo estimado | Confirmado |
+| Schema de structured output escrito à mão, não derivado do Pydantic | Confirmado |
+| Ação incompleta vira pendência de esclarecimento, nunca falha do turno | Confirmado |
+| Uma ação inválida não pode descartar a resposta nem as demais ações | Confirmado |
+| Timeout e retentativas explicáveis nas chamadas ao provedor | Confirmado |
+| Palco único: a tela em repouso é a Jana, sem abas nem colunas fixas | Confirmado |
+| Agenda, tarefas e projetos como superfícies chamadas, não como navegação | Confirmado |
+| Chamada primária por fala, com ícones discretos como caminho secundário | Confirmado |
+| Intenção de apresentação (`open_view`) separada das ações de domínio | Confirmado |
+| Identidade azul-noite com acento único reservado ao que está vivo | Confirmado |
 
 ## 13. Estado da implementação
 
-### 13.1. Primeiro incremento textual
+### 13.1. Incremento local atual
 
 **Estado: Em desenvolvimento**
 
@@ -938,7 +993,7 @@ Implementado em 16 de agosto de 2026:
 - build de produção do frontend;
 - testes automatizados do fluxo principal.
 
-Ainda não implementado neste incremento:
+Ainda não implementado no primeiro corte:
 
 - confirmação e desfazimento efetivo de ações propostas;
 - atualização contextual de entidades existentes;
@@ -950,6 +1005,53 @@ Ainda não implementado neste incremento:
 - backups e exportação;
 - empacotamento da aplicação.
 
+Implementado no segundo corte de 16 de agosto de 2026:
+
+- ações determinísticas para atualizar, concluir, cancelar e arquivar entidades;
+- confirmação e desfazimento pela interface e pelo contrato conversacional;
+- restauração dos cartões de ações junto ao histórico carregado;
+- contexto ampliado com conversa recente, eventos, objetivos e propostas pendentes;
+- resolução inicial por identificador ou nome e deduplicação exata de tarefas,
+  projetos e objetivos ativos;
+- associação inicial de progresso à tarefa, projeto ou objetivo resolvido;
+- endpoints e telas funcionais para agenda, tarefas, projetos e objetivos;
+- atualização direta de estado pela interface com registro auditável;
+- voz por turnos: gravação no navegador, detecção local de silêncio, transcrição
+  multimodal com Gemini, núcleo textual compartilhado e resposta com Gemini TTS;
+- Google Cloud Speech-to-Text V2 mantido como alternativa configurável para teste
+  antecipado do provedor dedicado previsto na sessão de voz futura;
+- migração aditiva das novas colunas de ações para bancos SQLite do primeiro corte;
+- identidade visual “Ateliê pessoal”, responsiva e distinta de uma tela de chat;
+- teste de contrato real do Gemini separado e opt-in.
+
+Implementado na evolução de latência do mesmo corte:
+
+- protocolo WebSocket de sessão de voz com eventos de sessão, turno, transcrição,
+  raciocínio, resposta, áudio, conclusão, erro e interrupção;
+- captura PCM contínua por `AudioWorklet`, sem `MediaRecorder`, arquivo WebM ou
+  conversão posterior no fluxo principal;
+- VAD local reduzido para aproximadamente 900 ms de silêncio após fala detectada;
+- turnos com identificadores e sinais de cancelamento propagados até o TTS;
+- transcrição curta com `gemini-3.1-flash-lite`, separada do modelo de raciocínio;
+- TTS migrado para Interactions API com entrega progressiva de PCM;
+- reprodução progressiva por `AudioWorklet`, iniciada antes do término da geração;
+- interrupção manual cancela o turno e limpa imediatamente o áudio em reprodução;
+- rota HTTP anterior preservada temporariamente como fallback de compatibilidade.
+
+O fluxo de voz com chave única foi validado contra o serviço real em 16 de agosto
+de 2026: geração TTS, encapsulamento PCM em WAV e retranscrição multimodal
+produziram a frase original. Uma indisponibilidade transitória `503` observada no
+TTS motivou retentativas curtas e limitadas a três tentativas.
+
+Correção de 17 de agosto de 2026: essas retentativas nunca chegaram a executar,
+porque o `except` usava uma hierarquia de exceção diferente da que a API de
+Interactions lança. O comportamento descrito acima só passou a ser real depois
+da extração de `provider_errors.py`.
+
+Depois da evolução de streaming, uma medição real curta obteve primeiro fragmento
+de TTS em 1,364 s, geração completa em 2,682 s e transcrição Flash-Lite em 2,389 s.
+São medições pontuais, não garantias de latência do provedor.
+
 A integração real foi validada em 16 de agosto de 2026 com uma chamada ao
 `gemini-3.6-flash`. A chamada retornou resposta estruturada e métricas de entrada,
 saída e pensamento. O SDK `google-genai` deve permanecer na versão 2 ou superior,
@@ -957,38 +1059,146 @@ pois o formato legado da API de Interactions deixou de ser aceito. Os testes
 automatizados continuam usando um interpretador controlado e não consomem
 serviços externos.
 
+Implementado no corte de 17 de agosto de 2026 — contrato de ações e interface:
+
+- **Correção do agendamento.** O modelo devolvia `create_event` sem `starts_at`
+  enquanto afirmava na resposta ter agendado o compromisso. O validador do
+  Pydantic lançava exceção, o plano inteiro falhava e a interação inteira era
+  perdida: nenhum evento, nenhuma ação registrada e nenhuma resposta para o
+  usuário. Todo agendamento por voz ou texto estava quebrado, e toda data
+  mencionada era descartada em silêncio.
+- Schema explícito para o Gemini, com campos obrigatórios e convenção `""`,
+  substituindo o schema derivado do Pydantic.
+- Interpretação tolerante do plano: uma ação malformada não descarta mais a
+  resposta nem as demais ações. O que não puder ser lido vira um registro
+  `invalid_action` para preservar a rastreabilidade da seção 22.
+- Ação incompleta agora vira pendência de esclarecimento (`needs_input`) com o
+  campo que faltou, em vez de erro fatal, conforme a seção 4.4.
+- A resposta apresentada ao usuário não pode mais afirmar que algo foi agendado
+  quando o backend não conseguiu aplicar a ação.
+- Datas aceitam formatos variados e recebem o fuso `America/Sao_Paulo` quando
+  vierem sem fuso, conforme a seção 6.4.
+- Salvaguarda contra degeneração do modelo: títulos são truncados. Foi observada
+  uma resposta com um título de milhares de palavras repetidas.
+- Timeout de 60 s e três tentativas com respeito à janela informada pelo
+  provedor. Sem o timeout, uma chamada pendurada deixava o turno "organizando"
+  indefinidamente.
+- Erros de cota e indisponibilidade viram mensagem explicável em vez de exceção
+  crua. A classificação usa o status HTTP porque o SDK expõe duas hierarquias de
+  erro distintas.
+- Direção visual reconstruída duas vezes no mesmo dia. O "Ateliê pessoal" e a
+  versão seguinte, de duas colunas, foram ambas rejeitadas: a coluna fixa de
+  conversa lia como chat e as abas permanentes liam como site. A direção aceita
+  é o palco único descrito na seção 8.2, com superfícies sob demanda e paleta
+  azul-noite.
+- Campo `open_view` no contrato da IA, permitindo que pedir para ver algo abra a
+  superfície correspondente. Validado contra o serviço real: "me mostra a
+  agenda", "quais são minhas tarefas" e "abre os projetos" abrem a tela certa,
+  enquanto registrar algo ou fazer uma pergunta comum não abre nada.
+- **Retentativa do TTS estava morta.** `voice.py` capturava `errors.ServerError`,
+  mas a API de Interactions lança `InternalServerError`, que não herda dessa
+  classe. O 503 registrado neste documento nunca foi retentado de fato. A
+  classificação foi extraída para `provider_errors.py` e passou a valer para
+  raciocínio, transcrição e síntese.
+- A sessão de voz agora propaga a causa real da falha. Antes, cota estourada e
+  provedor instável viravam "problema temporário", e a voz falhava sem
+  explicação possível.
+- Transcrição e síntese ganharam o mesmo timeout de 60 s do raciocínio.
+- Retentativa passou a ter orçamento de tempo: uma janela de cota longa falha
+  imediatamente com explicação, em vez de deixar o turno pendurado por mais de
+  um minuto.
+- Correção do scroll: os painéis roláveis são itens de grid e não tinham
+  `min-height: 0`, então estouravam o contêiner com `overflow: hidden` e o
+  conteúdo ficava inacessível. Era impossível ler as mensagens de erro.
+
+Medição de modelos em 17 de agosto de 2026, com o contrato real de ações e cinco
+casos (agendar, tarefa com prazo, correção com referência, progresso e consulta):
+
+| Modelo | Contratos | Latência média |
+|---|---|---|
+| `gemini-3.1-flash-lite` | 5/5 | 2,0 s |
+| `gemini-3.5-flash-lite` | 5/5 | 13,7 s (uma chamada isolada de 62 s) |
+| `gemini-3.5-flash` | 5/5 | 6,0 s |
+| `gemini-3.6-flash` | 5/5 | 6,4 s |
+
+`gemini-3.1-flash-lite` repetiu 15/15 contratos em três rodadas, entre 1,8 s e
+2,1 s, e por isso virou o padrão. Todos os modelos testados cumpriram o contrato,
+o que indica que a falha anterior era do schema, não da capacidade do modelo.
+
+Latência do caminho de voz com a mesma chave: síntese com primeiro fragmento em
+1,22 s e conclusão em 2,83 s; transcrição de volta em 2,12 s, recuperando a frase
+original. `gemini-2.5-flash-preview-tts` ficou mais lento no primeiro fragmento
+(3,28 s) e foi descartado.
+
+O ciclo textual completo foi validado contra o serviço real: criar evento,
+corrigir o horário por referência conversacional ("na verdade era às 15h") e
+criar tarefa com prazo, todos aplicados, com o evento correto ao final. Esse é o
+comportamento previsto na seção 4.2.
+
 ### 13.2. Limites concretos do incremento atual
 
-O estado atual é um protótipo vertical textual, não uma versão utilizável como
-agenda ou memória pessoal confiável. As seguintes limitações são especialmente
-importantes para testes e continuidade do desenvolvimento:
+O estado atual é um incremento local integrado, mas ainda não é a V1 oficial nem
+deve ser tratado como memória pessoal plenamente confiável. As seguintes
+limitações são especialmente importantes para testes e continuidade:
 
-- o contexto enviado ao modelo contém apenas até 20 tarefas ativas, até 10
-  projetos ativos, data atual e fuso horário;
-- o histórico de conversa, eventos, objetivos e progresso ainda não participa da
-  recuperação de contexto;
-- as únicas ações aceitas são `create_task`, `create_event`, `create_project`,
-  `create_objective`, `add_progress` e `no_action`;
-- não existem ações de atualizar, concluir, reagendar, excluir, relacionar ou
-  desfazer, portanto correções conversacionais podem gerar duplicatas;
-- ações com `requires_confirmation` são registradas como propostas e não são
-  executadas, mas ainda não há mecanismo para confirmá-las depois;
-- progresso é persistido sem resolução efetiva do projeto, objetivo ou tarefa
-  mencionado;
-- somente tarefas têm listagem visual; eventos, projetos, objetivos e progresso
-  podem ser criados no banco, mas não possuem visões funcionais;
-- os botões de agenda, tarefas, projetos, objetivos, busca, conclusão de tarefa e
-  voz presentes na interface são ainda não funcionais;
-- os cartões de ação aparecem na resposta recém-criada, mas a rota de histórico
-  não restaura esses cartões depois de recarregar a página;
+- o contexto enviado ao modelo é limitado às 30 tarefas ativas, 15 projetos, 15
+  objetivos, 30 eventos, 12 interações recentes e 10 propostas pendentes;
+- a recuperação ainda é recente e relacional simples; busca textual e semântica
+  ainda não participam da montagem de contexto;
+- referências são resolvidas por ID ou correspondência de nome. Ambiguidades entre
+  itens com nomes semelhantes ainda exigem que o modelo peça esclarecimento;
+- deduplicação automática é exata e cobre tarefas, projetos e objetivos ativos;
+  eventos semelhantes e duplicatas semânticas ainda não são unidos;
+- atualização, conclusão, reagendamento, cancelamento, arquivamento, confirmação e
+  desfazimento estão disponíveis; exclusão permanente e relações ainda não;
+- progresso pode ser ligado a um contexto resolvido, mas ainda não aceita relações
+  simultâneas muitos-para-muitos;
+- agenda, tarefas, projetos e objetivos possuem visões funcionais, mas ainda não
+  têm formulários completos de edição, recorrências ou páginas de detalhe;
+- busca visual continua não implementada;
+- voz funciona em uma sessão WebSocket e transmite entrada PCM e saída TTS em
+  fragmentos. O adaptador Gemini atual ainda finaliza a transcrição somente ao
+  fim do turno; transcrição parcial exigirá o adaptador Google STT streaming;
+- interrupção manual e cancelamento já existem, mas detecção automática de fala
+  durante a reprodução (*barge-in*) e captura contínua entre turnos ainda não;
 - o uso bruto de tokens é armazenado, mas não há cálculo de preço nem painel;
+- a chave passou a ser de conta com faturamento em 17 de agosto de 2026, o que
+  removeu o limite de cota do plano gratuito. O tratamento de `429` continua
+  implementado e testado, mas deixou de ser o caminho comum;
+- o modelo padrão é o mais rápido disponível, escolhido para acelerar a
+  validação do sistema. Casos que exijam raciocínio mais profundo — priorização
+  explicável, decomposição de ideias abstratas, síntese longa — ainda não foram
+  medidos e podem justificar um modelo maior por capacidade;
+- **`recurrence` é um campo write-only**, e este é o defeito mais enganoso do
+  incremento atual. A ação `update_event` aceita e grava texto livre como
+  "toda segunda", mas nada expande a regra: existe uma única linha em
+  `calendar_events` e nenhuma ocorrência futura é gerada. Observado em 17 de
+  agosto de 2026 com a "Reunião da Ford". Três consequências, todas confirmadas:
+  1. a resposta afirma que a reunião passou a ser semanal, o que é falso. É a
+     mesma desonestidade corrigida para `starts_at`, mas para uma capacidade
+     inexistente em vez de um dado faltante — o tratamento de `missing_fields`
+     não cobre esse caso;
+  2. a contradição entre a recorrência e a data não é detectada: o evento ficou
+     em 18/08, uma terça, com a anotação de que ocorre toda segunda;
+  3. a interface não exibe a recorrência, porque `AgendaView` mostra
+     `description || recurrence` e a descrição costuma estar preenchida.
+
+  Enquanto a recorrência real da seção 6.3 não existir, nenhuma resposta deveria
+  afirmar que um compromisso se repete;
+- **o fuso é perdido na persistência**: as colunas `DateTime(timezone=True)` em
+  SQLite guardam o horário local sem deslocamento. A exibição está correta
+  porque o navegador usa o mesmo fuso, mas o dado armazenado é ambíguo e
+  quebraria em outro fuso ou em exportação. Precisa ser resolvido antes de
+  qualquer sincronização ou backup portátil;
 - sem internet ou em erro do provedor, não há ainda um modo restrito bem acabado;
-- o banco é criado com `create_all`; não existe infraestrutura de migrações.
+- o banco ainda nasce com `create_all`; existe uma migração aditiva idempotente para
+  o corte atual, mas ainda não há histórico completo de migrações como Alembic.
 
 ### 13.3. Execução e continuidade em outra máquina
 
-O backend usa Python 3.12+, FastAPI, SQLAlchemy e `google-genai>=2,<3`. O frontend
-usa React 19, TypeScript e Vite 6. Em desenvolvimento:
+O backend usa Python 3.12+, FastAPI, SQLAlchemy, `google-genai>=2,<3` e
+`google-cloud-speech>=2.34,<3`. O frontend usa React 19, TypeScript e Vite 6. Em
+desenvolvimento:
 
 - backend: `http://127.0.0.1:8010`;
 - frontend: `http://127.0.0.1:5173`;
@@ -996,6 +1206,12 @@ usa React 19, TypeScript e Vite 6. Em desenvolvimento:
 - configuração sensível: `.env` na raiz, criado a partir de
   `backend/.env.example`;
 - banco padrão: `data/jana.db` relativo à raiz de execução.
+
+A voz por turnos exige somente a mesma chave Gemini usada no raciocínio textual.
+O navegador transmite PCM continuamente; o backend encapsula o turno finalizado
+para a transcrição multimodal e devolve o TTS progressivamente.
+`JANA_GOOGLE_CLOUD_PROJECT` e Application Default Credentials são opcionais e
+ativam o Google Cloud Speech-to-Text dedicado para testes antecipados.
 
 O `.env`, o ambiente virtual, dependências Node, builds, caches e bancos SQLite
 são deliberadamente ignorados pelo Git. Em uma nova máquina, a chave deve ser
@@ -1020,15 +1236,20 @@ npm run build
 
 ### 13.4. Próximo incremento recomendado
 
-Antes da voz, o próximo corte deve completar a semântica conversacional textual:
+O próximo corte deve estabilizar a semântica e a voz por turnos antes de evoluir
+para a sessão contínua prevista para a V1:
 
-1. definir ações determinísticas de atualização, conclusão, reagendamento,
-   exclusão e desfazimento;
-2. implementar confirmação de propostas por conversa e interface;
-3. recuperar histórico recente e resolver referências a entidades existentes;
-4. impedir ou unir duplicatas de modo recuperável;
-5. expor visões mínimas de agenda, projetos e objetivos;
-6. adicionar testes reais de contrato do Gemini separados da suíte sem custo.
+1. medir o contrato real em correção, referência ambígua e progresso, como já foi
+   feito para agendamento, e calibrar referências ambíguas;
+2. corrigir a perda de fuso na persistência antes de exportação ou sincronização;
+3. completar páginas de detalhe, edição e relações entre entidades;
+4. implementar recorrências e exceções da agenda, substituindo o texto livre de
+   `recurrence` por uma regra estruturada e expandida, e impedindo até lá que a
+   resposta afirme que um compromisso se repete;
+5. introduzir busca textual e temporal antes da recuperação semântica;
+6. substituir a migração aditiva por um histórico formal de migrações;
+7. medir latência e custo em uso cotidiano e evoluir a transcrição para streaming
+   com interrupção automática durante a fala da Jana.
 
 Esse corte valida a promessa de que Jana entende correções e continuidade. A voz
 deve então transportar o mesmo fluxo, sem criar um segundo núcleo de raciocínio.
