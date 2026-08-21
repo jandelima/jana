@@ -1,7 +1,32 @@
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
+import {
+  Core,
+  Field,
+  Glyph,
+  ICONS,
+  Mic,
+  type Surface,
+  TITLES,
+  useClock,
+  useParallax,
+} from "./core";
+import { OPEN_TASK, hhmmss, isToday, plural } from "./format";
+import {
+  AgendaPanel,
+  ObjectivesPanel,
+  ProjectsPanel,
+  Receipts,
+  TasksPanel,
+} from "./panels";
+import {
+  AgendaSurface,
+  LogSurface,
+  ObjectivesSurface,
+  ProjectsSurface,
+  TasksSurface,
+} from "./surfaces";
 import type {
-  AppliedAction,
   AuthStatus,
   CalendarEvent,
   Interaction,
@@ -12,75 +37,12 @@ import type {
 } from "./types";
 import { BrowserVoiceSession, type VoicePhase } from "./voice";
 
-type Surface = "agenda" | "tarefas" | "projetos" | "objetivos" | "registro";
-
-const TITLES: Record<Surface, string> = {
-  agenda: "Agenda",
-  tarefas: "Tarefas",
-  projetos: "Projetos",
-  objetivos: "Objetivos",
-  registro: "Registro da conversa",
-};
-
-const OPEN_TASK = ["pending", "in_progress", "waiting"];
 const PHASE: Record<VoicePhase, string> = {
-  idle: "",
+  idle: "em espera",
   listening: "ouvindo",
   processing: "pensando",
   speaking: "falando",
 };
-
-const hhmm = new Intl.DateTimeFormat("pt-BR", { hour: "2-digit", minute: "2-digit" });
-const longDay = new Intl.DateTimeFormat("pt-BR", { weekday: "long", day: "numeric", month: "long" });
-const shortDay = new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "short" });
-
-const midnight = (value: Date) => new Date(value.getFullYear(), value.getMonth(), value.getDate());
-
-function whenLabel(value: string) {
-  const days = Math.round((midnight(new Date(value)).getTime() - midnight(new Date()).getTime()) / 86_400_000);
-  if (days === 0) return "hoje";
-  if (days === 1) return "amanhã";
-  if (days === -1) return "ontem";
-  if (days < 0) return `há ${-days}d`;
-  if (days < 7) return `em ${days}d`;
-  return shortDay.format(new Date(value));
-}
-
-const plural = (count: number, one: string, many: string) =>
-  `${count} ${count === 1 ? one : many}`;
-
-function Core({ phase }: { phase: VoicePhase }) {
-  return (
-    <div className="core" data-phase={phase} role="img" aria-label="Jana">
-      <i /><i /><i /><b />
-    </div>
-  );
-}
-
-const ICONS: Record<Surface, string> = {
-  agenda: "M7 3v3M17 3v3M3.5 9h17M5 5h14a1.5 1.5 0 0 1 1.5 1.5v13A1.5 1.5 0 0 1 19 21H5a1.5 1.5 0 0 1-1.5-1.5v-13A1.5 1.5 0 0 1 5 5Z",
-  tarefas: "M4 7h16M4 12h16M4 17h9",
-  projetos: "M3.5 7.5 12 3l8.5 4.5v9L12 21l-8.5-4.5v-9ZM12 12l8.5-4.5M12 12v9M12 12 3.5 7.5",
-  objetivos: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z",
-  registro: "M8 6h9M8 12h9M8 18h5M4.5 6h.01M4.5 12h.01M4.5 18h.01",
-};
-
-function Glyph({ d }: { d: string }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"
-      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>
-  );
-}
-
-function Mic() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"
-      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <rect x="9" y="2" width="6" height="12" rx="3" />
-      <path d="M5 11a7 7 0 0 0 14 0M12 18v4" />
-    </svg>
-  );
-}
 
 function Gate({ status, onIn }: { status: AuthStatus; onIn: () => void }) {
   const [password, setPassword] = useState("");
@@ -104,12 +66,14 @@ function Gate({ status, onIn }: { status: AuthStatus; onIn: () => void }) {
 
   return (
     <main className="gate">
-      <div className="gate-inner">
+      <div className="gate-inner glass">
         <Core phase="idle" />
         <h1>{status.configured ? "Bem-vindo de volta." : "Vamos começar."}</h1>
-        <p>{status.configured
-          ? "Tudo que você registrou continua aqui."
-          : "Defina uma senha local de pelo menos oito caracteres."}</p>
+        <p>
+          {status.configured
+            ? "Tudo que você registrou continua aqui."
+            : "Defina uma senha local de pelo menos oito caracteres."}
+        </p>
         <form onSubmit={submit}>
           <input type="password" minLength={8} value={password} placeholder="senha"
             onChange={(event) => setPassword(event.target.value)} autoFocus aria-label="Senha" />
@@ -123,161 +87,7 @@ function Gate({ status, onIn }: { status: AuthStatus; onIn: () => void }) {
   );
 }
 
-const MARK: Record<string, string> = {
-  applied: "✓", deduplicated: "=", proposed: "?", needs_input: "!",
-  failed: "×", undone: "↺", ignored: "·",
-};
-
-function receiptNote(action: AppliedAction) {
-  if (action.status === "needs_input") return `Falta ${action.error}.`;
-  if (action.error) return action.error;
-  return {
-    applied: "Feito.",
-    proposed: "Aguardando você.",
-    deduplicated: "Já existia — não dupliquei.",
-    undone: "Desfeito.",
-    failed: "Não consegui aplicar.",
-  }[action.status] ?? action.status;
-}
-
-function Receipts({ actions, mutate }: {
-  actions: AppliedAction[];
-  mutate: (kind: "confirm" | "undo", id: string) => void;
-}) {
-  const shown = actions.filter((item) => !["no_action", "invalid_action"].includes(item.kind));
-  if (!shown.length) return null;
-  return (
-    <div className="receipts">
-      {shown.map((action) => {
-        const payload = action.payload as Record<string, unknown>;
-        const label = String(payload.title ?? payload.content ?? action.kind).slice(0, 120);
-        return (
-          <div className={`receipt ${action.status}`} key={action.id}>
-            <i>{MARK[action.status] ?? "·"}</i>
-            <div><strong>{label}</strong><small>{receiptNote(action)}</small></div>
-            <nav>
-              {action.status === "proposed" && (
-                <button className="key" onClick={() => mutate("confirm", action.id)}>Confirmar</button>
-              )}
-              {action.reversible && <button onClick={() => mutate("undo", action.id)}>Desfazer</button>}
-            </nav>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-function Nothing({ text, hint }: { text: string; hint?: string }) {
-  return <div className="nothing"><p>{text}</p>{hint && <small>{hint}</small>}</div>;
-}
-
-function AgendaSurface({ events, cancel }: {
-  events: CalendarEvent[]; cancel: (event: CalendarEvent) => void;
-}) {
-  const groups = useMemo(() => {
-    const map = new Map<string, CalendarEvent[]>();
-    for (const event of [...events].sort((a, b) => a.starts_at.localeCompare(b.starts_at))) {
-      const key = longDay.format(new Date(event.starts_at));
-      map.set(key, [...(map.get(key) ?? []), event]);
-    }
-    return [...map.entries()];
-  }, [events]);
-
-  if (!groups.length) return <Nothing text="Sua agenda está vazia." hint="“Marca uma reunião amanhã às 13h.”" />;
-  return <>{groups.map(([day, items]) => (
-    <section key={day}>
-      <p className="daymark">{day}</p>
-      <div className="list">{items.map((event) => (
-        <div className={`item ${event.status === "cancelled" ? "off" : ""}`} key={event.id}>
-          <time>{hhmm.format(new Date(event.starts_at))}</time>
-          <div>
-            <h3>{event.title}</h3>
-            <p>{[event.description, event.recurrence].filter(Boolean).join(" · ") || "Compromisso"}</p>
-          </div>
-          {event.status === "scheduled"
-            ? <button className="drop" onClick={() => cancel(event)}>Cancelar</button>
-            : <span className="pill">{event.status}</span>}
-        </div>))}
-      </div>
-    </section>))}
-  </>;
-}
-
-function TasksSurface({ tasks, complete }: { tasks: Task[]; complete: (task: Task) => void }) {
-  const open = tasks.filter((task) => OPEN_TASK.includes(task.status));
-  const closed = tasks.filter((task) => !OPEN_TASK.includes(task.status));
-  if (!tasks.length) return <Nothing text="Nenhuma tarefa." hint="“Preciso revisar o artigo até sexta.”" />;
-  return (
-    <>
-      <p className="daymark">Abertas · {open.length}</p>
-      {open.length ? (
-        <div className="list">{open.map((task) => (
-          <div className="item" key={task.id}>
-            <span className="meta">{task.due_at ? whenLabel(task.due_at) : "—"}</span>
-            <div><h3>{task.title}</h3><p>{task.description || task.status.replace("_", " ")}</p></div>
-            <button className="tick" onClick={() => complete(task)} aria-label={`Concluir ${task.title}`}>✓</button>
-          </div>))}
-        </div>
-      ) : <Nothing text="Tudo em dia." />}
-      {closed.length > 0 && (
-        <>
-          <p className="daymark">Encerradas · {closed.length}</p>
-          <div className="list">{closed.slice(0, 15).map((task) => (
-            <div className="item off" key={task.id}>
-              <span className="meta">{task.status}</span>
-              <div><h3>{task.title}</h3></div>
-              <button className="tick" disabled>✓</button>
-            </div>))}
-          </div>
-        </>
-      )}
-    </>
-  );
-}
-
-function ProjectsSurface({ projects, progress }: { projects: Project[]; progress: ProgressEntry[] }) {
-  if (!projects.length) return <Nothing text="Nenhum projeto." hint="Projetos nascem da conversa." />;
-  return <div className="tiles">{projects.map((project) => {
-    const count = progress.filter((item) => item.project_id === project.id).length;
-    return (
-      <article className="tile" key={project.id}>
-        <span className={`chip ${project.status === "active" ? "live" : ""}`}>{project.status}</span>
-        <h3>{project.name}</h3>
-        <p>{project.description || "Sem descrição."}</p>
-        <footer>{plural(count, "registro", "registros")} de progresso</footer>
-      </article>
-    );
-  })}</div>;
-}
-
-function ObjectivesSurface({ objectives }: { objectives: Objective[] }) {
-  if (!objectives.length) return <Nothing text="Nenhum objetivo." hint="“Meu objetivo é publicar um paper.”" />;
-  return <div className="tiles">{objectives.map((objective) => (
-    <article className="tile" key={objective.id}>
-      <span className={`chip ${objective.status === "active" ? "live" : ""}`}>{objective.status}</span>
-      <h3>{objective.title}</h3>
-      <p>{objective.description || "Sem descrição."}</p>
-    </article>))}
-  </div>;
-}
-
-function LogSurface({ interactions }: { interactions: Interaction[] }) {
-  const endRef = useRef<HTMLDivElement>(null);
-  useEffect(() => { endRef.current?.scrollIntoView(); }, []);
-  if (!interactions.length) return <Nothing text="Nada conversado ainda." />;
-  return <>
-    {interactions.map((item) => (
-      <article className="turn" key={item.id}>
-        <time>{hhmm.format(new Date(item.created_at))}</time>
-        <p className="mine">{item.original_text}</p>
-        {item.response_text && <p className="hers">{item.response_text}</p>}
-      </article>))}
-    <div ref={endRef} />
-  </>;
-}
-
-function Workspace() {
+function Cockpit() {
   const [interactions, setInteractions] = useState<Interaction[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [events, setEvents] = useState<CalendarEvent[]>([]);
@@ -290,6 +100,8 @@ function Workspace() {
   const [phase, setPhase] = useState<VoicePhase>("idle");
   const [surface, setSurface] = useState<Surface | null>(null);
   const session = useRef<BrowserVoiceSession | null>(null);
+  const stage = useParallax<HTMLDivElement>();
+  const clock = useClock();
 
   const fail = useCallback((reason: unknown, fallback: string) => {
     setError(reason instanceof Error ? reason.message : fallback);
@@ -304,11 +116,15 @@ function Workspace() {
     setProjects(c); setObjectives(d); setProgress(e);
   }, []);
 
-  useEffect(() => { void loadData().catch((reason) => fail(reason, "Falha ao carregar.")); }, [loadData, fail]);
+  useEffect(() => {
+    void loadData().catch((reason) => fail(reason, "Falha ao carregar."));
+  }, [loadData, fail]);
   useEffect(() => () => session.current?.dispose(), []);
 
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") setSurface(null); };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSurface(null);
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
@@ -352,9 +168,28 @@ function Workspace() {
     }
   }
 
+  // Cancelar uma ocorrência de série não é o mesmo que cancelar o compromisso:
+  // a regra continua valendo para as demais datas.
+  async function cancelEvent(event: CalendarEvent) {
+    try {
+      if (event.recurring && event.occurrence_start) {
+        await api.cancelOccurrence(event.series_id, event.occurrence_start);
+      } else {
+        await api.patchEntity("calendar_events", event.series_id, { status: "cancelled" });
+      }
+      await loadData();
+    } catch (reason) {
+      fail(reason, "Não foi possível cancelar.");
+    }
+  }
+
   async function patch(type: string, id: string, values: Record<string, unknown>) {
-    try { await api.patchEntity(type, id, values); await loadData(); }
-    catch (reason) { fail(reason, "Não foi possível salvar."); }
+    try {
+      await api.patchEntity(type, id, values);
+      await loadData();
+    } catch (reason) {
+      fail(reason, "Não foi possível salvar.");
+    }
   }
 
   async function toggleVoice() {
@@ -391,28 +226,43 @@ function Workspace() {
   const glance = useMemo(() => {
     const now = new Date();
     const open = tasks.filter((task) => OPEN_TASK.includes(task.status));
-    const todayEvents = events.filter((event) => event.status === "scheduled"
-      && midnight(new Date(event.starts_at)).getTime() === midnight(now).getTime());
-    const late = open.filter((task) => task.due_at && new Date(task.due_at) < now);
-    return { open, todayEvents, late };
+    return {
+      open: open.length,
+      today: events.filter((event) => event.status === "scheduled" && isToday(event.starts_at))
+        .length,
+      late: open.filter((task) => task.due_at && new Date(task.due_at) < now).length,
+    };
   }, [tasks, events]);
 
   return (
-    <div className="stage">
-      <div className="brand"><strong>Jana</strong><span>local</span></div>
+    <div className="cockpit" ref={stage}>
+      <header className="topbar glass">
+        <span className="mark"><strong>JANA</strong></span>
+        <span className="beacon" data-phase={shown}><i />{PHASE[shown]}</span>
+        <span className="sep" />
+        <span className="link-out">
+          {glance.today} hoje · {glance.open} abertas
+          {glance.late > 0 && ` · ${plural(glance.late, "vencida", "vencidas")}`}
+        </span>
+        <span className="clock">{hhmmss.format(clock)}</span>
+        <button className="ghost" onClick={() => setSurface("registro")}
+          title={TITLES.registro} aria-label={TITLES.registro}>
+          <Glyph d={ICONS.registro} />
+        </button>
+      </header>
 
-      <nav className="corner" aria-label="Abrir">
-        {(Object.keys(TITLES) as Surface[]).map((key) => (
-          <button key={key} onClick={() => setSurface(key)} title={TITLES[key]} aria-label={TITLES[key]}>
-            <Glyph d={ICONS[key]} />
-          </button>))}
-      </nav>
+      <div className="rail">
+        <AgendaPanel events={events} expand={setSurface} />
+        <ProjectsPanel projects={projects} progress={progress} expand={setSurface} />
+      </div>
 
-      <div className="center">
+      <main className="hub">
         <Core phase={shown} />
 
         {thinking ? (
-          <p className="utterance quiet">…</p>
+          <p className="utterance quiet">
+            <span className="thinking"><i /><i /><i /></span>
+          </p>
         ) : latest?.response_text ? (
           <p className="utterance">{latest.response_text}</p>
         ) : (
@@ -430,24 +280,15 @@ function Workspace() {
             <button onClick={() => setError("")} aria-label="Fechar">×</button>
           </div>
         )}
+      </main>
 
-        <div className="glance">
-          <button onClick={() => setSurface("agenda")}>
-            hoje · <b>{plural(glance.todayEvents.length, "compromisso", "compromissos")}</b>
-          </button>
-          <button onClick={() => setSurface("tarefas")}>
-            <b>{plural(glance.open.length, "tarefa aberta", "tarefas abertas")}</b>
-          </button>
-          {glance.late.length > 0 && (
-            <button className="hot" onClick={() => setSurface("tarefas")}>
-              <b>{plural(glance.late.length, "vencida", "vencidas")}</b>
-            </button>
-          )}
-        </div>
+      <div className="rail rail-b">
+        <TasksPanel tasks={tasks} expand={setSurface} />
+        <ObjectivesPanel objectives={objectives} expand={setSurface} />
       </div>
 
       <div className="console">
-        <form onSubmit={submit}>
+        <form className="glass" onSubmit={submit}>
           <textarea value={text} rows={1} placeholder="Fale ou escreva…"
             onChange={(event) => setText(event.target.value)}
             onKeyDown={(event) => {
@@ -456,28 +297,34 @@ function Workspace() {
                 event.currentTarget.form?.requestSubmit();
               }
             }} />
-          <button type="button" className="mic" data-phase={phase} onClick={() => void toggleVoice()}
+          <button type="button" className="mic" data-phase={phase}
+            onClick={() => void toggleVoice()}
             aria-label={phase === "idle" ? "Falar com Jana" : "Interromper"}>
             <Mic />
           </button>
         </form>
-        <span className="status" data-phase={shown}>{PHASE[shown] && <><i />{PHASE[shown]}</>}</span>
       </div>
 
       {surface && (
         <>
           <div className="veil" onClick={() => setSurface(null)} />
-          <section className="surface" role="dialog" aria-label={TITLES[surface]}>
+          <section className="surface glass" role="dialog" aria-label={TITLES[surface]}>
             <header className="surface-head">
+              <Glyph d={ICONS[surface]} />
               <h2>{TITLES[surface]}</h2>
               <button onClick={() => setSurface(null)}>Fechar · esc</button>
             </header>
             <div className="surface-body">
-              {surface === "agenda" && <AgendaSurface events={events}
-                cancel={(event) => void patch("calendar_events", event.id, { status: "cancelled" })} />}
-              {surface === "tarefas" && <TasksSurface tasks={tasks}
-                complete={(task) => void patch("tasks", task.id, { status: "completed" })} />}
-              {surface === "projetos" && <ProjectsSurface projects={projects} progress={progress} />}
+              {surface === "agenda" && (
+                <AgendaSurface events={events} cancel={(event) => void cancelEvent(event)} />
+              )}
+              {surface === "tarefas" && (
+                <TasksSurface tasks={tasks}
+                  complete={(task) => void patch("tasks", task.id, { status: "completed" })} />
+              )}
+              {surface === "projetos" && (
+                <ProjectsSurface projects={projects} progress={progress} />
+              )}
               {surface === "objetivos" && <ObjectivesSurface objectives={objectives} />}
               {surface === "registro" && <LogSurface interactions={interactions} />}
             </div>
@@ -495,7 +342,17 @@ export default function App() {
     catch { setStatus({ configured: false, authenticated: false }); }
   }, []);
   useEffect(() => { void loadStatus(); }, [loadStatus]);
-  if (!status) return <div className="boot"><Core phase="processing" /></div>;
-  if (!status.authenticated) return <Gate status={status} onIn={loadStatus} />;
-  return <Workspace />;
+
+  return (
+    <>
+      <Field />
+      {!status ? (
+        <div className="boot"><Core phase="processing" /></div>
+      ) : !status.authenticated ? (
+        <Gate status={status} onIn={loadStatus} />
+      ) : (
+        <Cockpit />
+      )}
+    </>
+  );
 }

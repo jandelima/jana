@@ -45,6 +45,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ text, modality: "text" }),
     }),
+  // Cancela uma única data da série, sem desfazer a regra.
+  cancelOccurrence: (seriesId: string, occurrenceStart: string) =>
+    request<{ action: unknown }>(
+      `/api/events/${seriesId}/occurrences/${encodeURIComponent(occurrenceStart)}/cancel`,
+      { method: "POST" },
+    ),
   patchEntity: (type: string, id: string, values: Record<string, unknown>) =>
     request<{ action: unknown }>(`/api/entities/${type}/${id}`, {
       method: "PATCH",
