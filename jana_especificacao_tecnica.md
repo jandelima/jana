@@ -805,29 +805,57 @@ A interface deverá oferecer:
 Ao abrir Jana dentro da visão de um projeto, tarefa ou outra entidade, o item
 atual ganha peso contextual, mas não limita a memória global.
 
-### 8.2. Palco único e superfícies sob demanda
+### 8.2. Cockpit holográfico
 
 **Estado: Confirmado**
 
-Decidido em 17 de agosto de 2026, depois de duas tentativas rejeitadas por
-lembrarem um site com abas e um chat com barra lateral.
+Decidido em 17 de agosto de 2026, substituindo o palco único descrito abaixo em
+8.2.1. O usuário pediu um rebrand total: a direção anterior foi considerada
+simples demais para o produto pretendido.
 
-- A tela em repouso é a Jana: o núcleo, a última coisa que ela disse, os recibos
-  das ações e uma linha discreta de resumo do dia. Nada mais é permanente.
-- Agenda, Tarefas, Projetos, Objetivos e Registro não são abas nem colunas. São
-  superfícies que aparecem sobre o palco quando chamadas e desaparecem ao
-  fechar, com `Esc` ou clique fora.
-- A chamada primária é falada: pedir para ver algo abre a superfície
-  correspondente. Existe também um conjunto discreto de ícones apagados num
-  canto, para quem preferir clicar.
-- A conversa não tem forma de chat. O histórico completo existe como uma
-  superfície chamada Registro, e não como painel permanente.
-- O alvo é um programa de computador, não uma página web: composição centrada e
-  fixa, sem rolagem no palco, sem barra de navegação, sem cabeçalho de site.
+- A tela é um instrumento. A Jana ocupa o centro; ao redor dela, trilhos de
+  telemetria mostram agenda, tarefas, projetos e objetivos de forma permanente e
+  viva. Em repouso a tela informa, em vez de ficar quase vazia.
+- Os trilhos não são abas nem navegação: não trocam de visão nem hospedam
+  assistentes próprias. São leitura contínua do estado, e a Jana continua sendo
+  uma entidade única e global, conforme a seção 11.3 dos princípios.
+- Cada painel é resumo. Clicar nele — ou pedir falando — abre a superfície
+  expandida correspondente, que continua aparecendo sobre tudo e desaparecendo
+  com `Esc` ou clique fora.
+- A conversa continua sem forma de chat. O histórico completo permanece como a
+  superfície Registro, alcançável por um ícone discreto na barra superior.
+- O alvo continua sendo um programa de computador: composição fixa, sem rolagem
+  na moldura, sem barra de navegação de site. Só os painéis rolam por dentro.
 
-Identidade visual: azul-noite frio (`#0a0e14`) com tipografia branco-gelo e um
-único acento azul claro (`#8fbee6`) reservado ao que está vivo. Âmbar
-(`#e0a35c`) sinaliza pendência, e não decoração.
+Identidade visual: campo profundo (`#04060c`) com painéis de vidro translúcido
+(`backdrop-filter`) sobre gradientes atmosféricos animados. Dois acentos: ciano
+(`#4de8ff`) para o presente e o que está vivo, violeta (`#a78bfa`) para
+profundidade e para o par de gradiente. Âmbar (`#ffb454`) continua sinalizando
+pendência e atraso, nunca decoração.
+
+O movimento é parte da identidade, não enfeite acidental: parallax do ponteiro
+em camadas com profundidades diferentes, núcleo com anéis e órbitas que reagem à
+fase da voz, entrada escalonada dos painéis e realce no hover. Todo esse
+movimento é neutralizado por `prefers-reduced-motion`.
+
+Para não gastar re-render do React a cada movimento do mouse, o parallax escreve
+as custom properties `--px`/`--py` no elemento raiz do cockpit e o CSS decide
+quanto cada camada se desloca.
+
+#### 8.2.1. Direções visuais anteriores
+
+Registrado para que não sejam repropostas. Foram rejeitadas, nesta ordem:
+
+1. **Ateliê pessoal** — rejeitada por lembrar um site com abas.
+2. **Duas colunas** — rejeitada porque a coluna fixa de conversa lia como chat.
+3. **Palco único** — em repouso apenas o núcleo, a última fala, os recibos e uma
+   linha de resumo; agenda e tarefas só existiam como superfícies chamadas.
+   Paleta azul-noite (`#0a0e14`) com acento único (`#8fbee6`). Funcionou e foi
+   usada, mas foi rejeitada por ser simples demais.
+
+O que sobreviveu a todas as rejeições, e portanto deve ser preservado: nenhuma
+lista de chats administrada pelo usuário, superfícies que aparecem e somem em vez
+de navegação permanente, e o acento reservado ao que está vivo.
 
 ### 8.3. Intenção de apresentação no contrato da IA
 
@@ -899,6 +927,139 @@ O primeiro incremento para validação implementará o ciclo textual completo:
 O incremento deve validar a arquitetura vertical, do frontend ao banco e ao
 provedor de IA. Ele não representa o escopo completo da versão oficial.
 
+### 10.1. Fundação estrutural — corte de 17 de agosto de 2026
+
+**Estado: Confirmado**
+
+Quatro mudanças de schema feitas deliberadamente enquanto o banco ainda estava
+quase vazio. Todas ficam mais caras a cada dia de uso real, porque passam a
+exigir migrar memória pessoal em vez de tabelas vazias.
+
+#### Migrações formais (Alembic)
+
+`create_all` foi removido. O schema passa a pertencer às migrações: com
+`create_all`, um modelo alterado e uma migração esquecida produziriam bancos
+diferentes em máquinas diferentes, sem aviso.
+
+- as revisões vivem em `backend/src/jana/migrations`, **dentro do pacote**, para
+  serem encontradas independentemente do diretório de execução;
+- as migrações são aplicadas no *startup*. É adequado enquanto houver um único
+  processo escrevendo; com mais de um, isso precisará virar passo explícito de
+  implantação;
+- `render_as_batch` é obrigatório: o SQLite não implementa `ALTER TABLE` para
+  alterar ou remover coluna, e o modo batch recria a tabela e copia os dados;
+- `render_item` traduz os tipos próprios da Jana para o tipo SQL equivalente na
+  autogeração. Sem isso, a revisão gerada importaria `jana.sqltypes.UTCDateTime`
+  e deixaria de ser reproduzível quando esse tipo mudasse;
+- um teste compara o schema migrado com o metadata dos modelos. Sem essa
+  comparação, um modelo alterado sem migração correspondente passaria
+  despercebido — exatamente o risco que remover `create_all` pretendia eliminar.
+
+**Colapso do histórico.** Em 17 de agosto de 2026, com o produto ainda a caminho
+da primeira versão, foi decidido descartar os dados de teste acumulados e
+colapsar as cinco revisões num baseline único, gerado por autogeração a partir
+dos modelos. Junto saíram a adoção de bancos pré-Alembic, a conversão de dados
+legados e a limpeza de tabelas `_alembic_tmp_*`: tudo isso servia a estados que
+deixaram de existir.
+
+A justificativa é de janela, não de preguiça. Enquanto não há memória pessoal no
+banco, migrações descrevem uma história que ninguém vai reproduzir. A partir do
+momento em que houver, elas viram história permanente e toda mudança de schema
+passará a ter de preservar dados. Este foi o último momento em que colapsar era
+gratuito. O histórico das decisões permanece aqui, nesta seção, que é o lugar
+certo para ele.
+
+#### DDL transacional no SQLite
+
+Descoberto ao aplicar a migração 0004, que falhou no meio e **deixou dois bancos
+com a tabela criada e a versão ainda na revisão anterior**. A causa é conhecida:
+o driver `pysqlite` só emite `BEGIN` antes de DML, deixando todo DDL em
+autocommit. A correção é a receita documentada pelo SQLAlchemy — anular o
+`isolation_level` do driver e emitir `BEGIN` explicitamente no evento `begin`.
+Sem isso, nenhuma migração é atômica.
+
+#### Fim do efeito colateral de importação
+
+`main.py` não cria mais a aplicação no nível do módulo. Importar `jana.main`
+abria o banco, rodava migrações e criava `data/jana.db` como efeito colateral —
+inclusive durante a coleta dos testes, que passaram a criar um banco paralelo em
+`backend/data`. O servidor usa a fábrica:
+`uvicorn jana.main:create_app --factory`.
+
+#### Fuso: instante e hora civil
+
+A distinção que organiza a correção:
+
+- **instante** — um ponto na linha do tempo (`created_at`, `expires_at`).
+  Pertence a UTC;
+- **hora civil** — o que o usuário quis dizer com "quinta às 14h"
+  (`starts_at`, `due_at`, `scheduled_for`). Só existe em relação a um fuso.
+
+`DateTime(timezone=True)` não guarda fuso no SQLite: o deslocamento é descartado
+e sobra a hora de parede. Como `utc_now()` produzia UTC e o coercitor do contrato
+produzia `America/Sao_Paulo`, **duas colunas da mesma tabela passaram a guardar
+bases diferentes sem marcação**. A seção 13.2 registrava que a exibição estava
+correta; estava errada: a superfície Registro mostrava cada turno três horas
+adiantado, porque o JSON saía sem deslocamento e o navegador lê data sem
+deslocamento como hora local.
+
+A correção não é converter nos pontos de uso, o que dependeria de todo código
+futuro lembrar de fazê-lo. A invariante passa a ser imposta pelo tipo de coluna
+`UTCDateTime`: entra apenas datetime consciente, normalizado para UTC; um valor
+ingênuo agora é erro alto e imediato. Eventos passam a guardar também o fuso
+IANA pretendido, porque um instante sozinho não sustenta recorrência quando as
+regras do fuso mudam.
+
+A migração 0003 trata a assimetria real: desloca as horas civis e **não toca**
+nos carimbos de auditoria, que já eram UTC. Converte por regra de fuso, não por
+constante de três horas — o Brasil já teve horário de verão e pode voltar a ter.
+Os `inverse_payload` legados também são normalizados, senão desfazer uma ação
+antiga gravaria a hora errada.
+
+#### Relações muitos-para-muitos
+
+`progress_entries` tinha `task_id`, `project_id` e `objective_id` anuláveis — o
+padrão *exclusive arc*, que obriga cada registro a no máximo um pai e que a
+seção 6.11 proíbe explicitamente. Foram substituídos por `context_links`, uma
+tabela de arestas tipadas e atribuídas.
+
+Cada aresta guarda `role`, `origin`, `rationale` e `confidence`. Isso não é
+excesso: a seção 6.8 exige preservar a justificativa de uma vinculação
+automática, e a seção 22 exige que a ação da Jana seja auditável. Sem esses
+campos não há como responder depois por que a Jana achou que aquele relato era
+do laboratório. O histórico migrado recebe `origin='migrated'`, porque a
+justificativa original não existe e registrar isso é mais honesto que inventá-la.
+
+Limitação assumida: o alvo é polimórfico, então o SQLite não impõe integridade
+referencial sobre ele. A validação acontece na aplicação, contra o registro de
+tipos vinculáveis, e `detach` limpa arestas órfãs porque não há `ON DELETE
+CASCADE`. A alternativa que preservaria integridade — uma tabela supertipo que
+todas as entidades referenciassem — foi considerada e adiada por custo
+desproporcional para um produto local monousuário.
+
+#### Recorrência (RFC 5545)
+
+O defeito mais enganoso do incremento anterior está corrigido. A regra agora é
+um **RRULE do RFC 5545**, o padrão que calendários reais falam, expandido por
+`dateutil.rrule`.
+
+- **ocorrências não são materializadas**: uma regra sem fim gera infinitas
+  datas. O mestre guarda a regra e a expansão acontece sob demanda para a janela
+  consultada, como fazem CalDAV e os calendários de mercado;
+- **só o desvio vira linha**: `calendar_event_overrides` implementa o
+  `RECURRENCE-ID`/`EXDATE`. "Cancele somente o evento desta semana" é uma
+  sobrescrita daquela data, com a regra intacta;
+- **a expansão ocorre na hora civil do evento**, não em UTC. "Toda quinta às
+  14h" significa 14h no relógio de parede; expandir em UTC faria o horário
+  escorregar na virada do horário de verão. Há teste cobrindo exatamente isso;
+- **a descrição é derivada da regra**, nunca copiada da fala do modelo. É o que
+  garante que a interface e a resposta digam apenas o que o backend cumpre;
+- **repetição que não vira regra é pendência**. O modelo propõe campos
+  estruturados (`recurrence_freq`, `recurrence_byday`, …), o backend valida e
+  converte; há uma rede de segurança que interpreta frases brasileiras comuns.
+  Se nada disso produzir uma regra válida, a ação vira `needs_input` e a resposta
+  não pode afirmar que o compromisso se repete.
+
 ## 11. Decisões em aberto
 
 As próximas decisões incluem:
@@ -964,11 +1125,30 @@ As próximas decisões incluem:
 | Ação incompleta vira pendência de esclarecimento, nunca falha do turno | Confirmado |
 | Uma ação inválida não pode descartar a resposta nem as demais ações | Confirmado |
 | Timeout e retentativas explicáveis nas chamadas ao provedor | Confirmado |
-| Palco único: a tela em repouso é a Jana, sem abas nem colunas fixas | Confirmado |
 | Agenda, tarefas e projetos como superfícies chamadas, não como navegação | Confirmado |
 | Chamada primária por fala, com ícones discretos como caminho secundário | Confirmado |
 | Intenção de apresentação (`open_view`) separada das ações de domínio | Confirmado |
-| Identidade azul-noite com acento único reservado ao que está vivo | Confirmado |
+| Palco único, com acento azul-noite único | Substituído em 17/08/2026 |
+| Cockpit holográfico: telemetria viva ao redor da Jana, vidro e parallax | Confirmado |
+| Schema pertence às migrações do Alembic; `create_all` removido | Confirmado |
+| Histórico colapsado num baseline único, com descarte dos dados de teste | Confirmado |
+| Migrações autocontidas: nunca importam código da aplicação | Confirmado |
+| Teste compara o schema migrado com o metadata dos modelos | Confirmado |
+| Migrações aplicadas no startup enquanto houver um só processo escritor | Confirmado |
+| DDL transacional no SQLite pela receita documentada do SQLAlchemy | Confirmado |
+| Aplicação criada por fábrica, sem efeito colateral de importação | Confirmado |
+| Instante em UTC e hora civil com fuso nomeado são conceitos distintos | Confirmado |
+| Invariante de fuso imposta pelo tipo de coluna, não pelos pontos de uso | Confirmado |
+| Arestas de contexto tipadas no lugar de chaves estrangeiras exclusivas | Confirmado |
+| Procedência da vinculação automática preservada na própria aresta | Confirmado |
+| Integridade do alvo polimórfico validada na aplicação; supertipo adiado | Confirmado |
+| Recorrência como RRULE do RFC 5545, expandida sob demanda | Confirmado |
+| Apenas exceções e sobrescritas de ocorrência são persistidas | Confirmado |
+| Expansão na hora civil do evento, estável no horário de verão | Confirmado |
+| Descrição da recorrência derivada da regra, nunca da fala do modelo | Confirmado |
+| Repetição que não vira regra válida é pendência, nunca afirmação | Confirmado |
+| Ciano para o presente, violeta para profundidade, âmbar só para pendência | Confirmado |
+| Movimento como identidade, sempre neutralizável por `prefers-reduced-motion` | Confirmado |
 
 ## 13. Estado da implementação
 
@@ -1111,6 +1291,28 @@ Implementado no corte de 17 de agosto de 2026 — contrato de ações e interfac
   `min-height: 0`, então estouravam o contêiner com `overflow: hidden` e o
   conteúdo ficava inacessível. Era impossível ler as mensagens de erro.
 
+Implementado no corte de 17 de agosto de 2026 — rebrand da interface:
+
+- direção visual substituída por completo, a pedido do usuário, conforme a nova
+  seção 8.2. O palco único foi para o histórico de direções rejeitadas em 8.2.1;
+- trilhos de telemetria permanentes para agenda, tarefas, projetos e objetivos,
+  cada painel resumindo até seis itens e abrindo a superfície expandida ao clique;
+- tarefas ordenadas por urgência real no painel — vencidas primeiro, depois prazo
+  mais próximo, depois as sem prazo — em vez da ordem de criação;
+- barra superior com relógio vivo, farol de fase da voz, resumo do dia e acesso
+  ao Registro;
+- núcleo reconstruído: halo, anel cônico rotativo, anel tracejado contrário, duas
+  órbitas e um orbe com gradiente ciano-violeta, todos reagindo às quatro fases;
+- parallax do ponteiro por camadas, escrito em custom properties para não
+  re-renderizar o React a cada movimento do mouse;
+- `prefers-reduced-motion` neutraliza toda animação e transição, inclusive o
+  parallax, que sequer registra o listener;
+- frontend dividido em `core.tsx` (primitivos visuais), `format.ts` (formatação
+  compartilhada), `panels.tsx` (trilhos e recibos) e `surfaces.tsx` (superfícies
+  expandidas), com `App.tsx` restando como orquestrador;
+- `.fatal-error` do `ErrorBoundary` ganhou estilo: antes o React renderizava a
+  tela de falha sem CSS nenhum, porque a classe nunca existiu na folha de estilo.
+
 Medição de modelos em 17 de agosto de 2026, com o contrato real de ações e cinco
 casos (agendar, tarefa com prazo, correção com referência, progresso e consulta):
 
@@ -1151,8 +1353,8 @@ limitações são especialmente importantes para testes e continuidade:
   eventos semelhantes e duplicatas semânticas ainda não são unidos;
 - atualização, conclusão, reagendamento, cancelamento, arquivamento, confirmação e
   desfazimento estão disponíveis; exclusão permanente e relações ainda não;
-- progresso pode ser ligado a um contexto resolvido, mas ainda não aceita relações
-  simultâneas muitos-para-muitos;
+- progresso aceita relações simultâneas muitos-para-muitos desde o corte de
+  fundação; o que ainda falta é a interface para consultá-las e editá-las;
 - agenda, tarefas, projetos e objetivos possuem visões funcionais, mas ainda não
   têm formulários completos de edição, recorrências ou páginas de detalhe;
 - busca visual continua não implementada;
@@ -1169,30 +1371,18 @@ limitações são especialmente importantes para testes e continuidade:
   validação do sistema. Casos que exijam raciocínio mais profundo — priorização
   explicável, decomposição de ideias abstratas, síntese longa — ainda não foram
   medidos e podem justificar um modelo maior por capacidade;
-- **`recurrence` é um campo write-only**, e este é o defeito mais enganoso do
-  incremento atual. A ação `update_event` aceita e grava texto livre como
-  "toda segunda", mas nada expande a regra: existe uma única linha em
-  `calendar_events` e nenhuma ocorrência futura é gerada. Observado em 17 de
-  agosto de 2026 com a "Reunião da Ford". Três consequências, todas confirmadas:
-  1. a resposta afirma que a reunião passou a ser semanal, o que é falso. É a
-     mesma desonestidade corrigida para `starts_at`, mas para uma capacidade
-     inexistente em vez de um dado faltante — o tratamento de `missing_fields`
-     não cobre esse caso;
-  2. a contradição entre a recorrência e a data não é detectada: o evento ficou
-     em 18/08, uma terça, com a anotação de que ocorre toda segunda;
-  3. a interface não exibe a recorrência, porque `AgendaView` mostra
-     `description || recurrence` e a descrição costuma estar preenchida.
-
-  Enquanto a recorrência real da seção 6.3 não existir, nenhuma resposta deveria
-  afirmar que um compromisso se repete;
-- **o fuso é perdido na persistência**: as colunas `DateTime(timezone=True)` em
-  SQLite guardam o horário local sem deslocamento. A exibição está correta
-  porque o navegador usa o mesmo fuso, mas o dado armazenado é ambíguo e
-  quebraria em outro fuso ou em exportação. Precisa ser resolvido antes de
-  qualquer sincronização ou backup portátil;
+- recorrência real existe desde o corte de fundação, como RRULE expandido sob
+  demanda, com cancelamento de ocorrência única. O que ainda falta é a interface
+  para editar a regra e para "alterar os próximos três encontros" — hoje isso
+  exige uma sobrescrita por data;
+- lembretes ("lembre duas horas antes") da seção 6.3 continuam não implementados;
+- o fuso foi normalizado; o que ainda não existe é a possibilidade de o usuário
+  escolher um fuso diferente do padrão, embora a coluna já exista nos eventos;
 - sem internet ou em erro do provedor, não há ainda um modo restrito bem acabado;
-- o banco ainda nasce com `create_all`; existe uma migração aditiva idempotente para
-  o corte atual, mas ainda não há histórico completo de migrações como Alembic.
+- as migrações do Alembic são aplicadas no startup. Isso pressupõe um único
+  processo escritor. Durante o desenvolvimento com `--reload`, uma edição em
+  migração é aplicada imediatamente ao banco real — foi assim que a 0004 chegou
+  ao banco de trabalho antes de estar pronta.
 
 ### 13.3. Execução e continuidade em outra máquina
 
@@ -1236,20 +1426,52 @@ npm run build
 
 ### 13.4. Próximo incremento recomendado
 
-O próximo corte deve estabilizar a semântica e a voz por turnos antes de evoluir
-para a sessão contínua prevista para a V1:
+A fundação estrutural da seção 10.1 está concluída: migrações formais, fuso
+normalizado, relações muitos-para-muitos e recorrência real. A sequência
+seguinte, acordada em 17 de agosto de 2026, é:
 
-1. medir o contrato real em correção, referência ambígua e progresso, como já foi
-   feito para agendamento, e calibrar referências ambíguas;
-2. corrigir a perda de fuso na persistência antes de exportação ou sincronização;
-3. completar páginas de detalhe, edição e relações entre entidades;
-4. implementar recorrências e exceções da agenda, substituindo o texto livre de
-   `recurrence` por uma regra estruturada e expandida, e impedindo até lá que a
-   resposta afirme que um compromisso se repete;
-5. introduzir busca textual e temporal antes da recuperação semântica;
-6. substituir a migração aditiva por um histórico formal de migrações;
-7. medir latência e custo em uso cotidiano e evoluir a transcrição para streaming
-   com interrupção automática durante a fala da Jana.
+**Memória que responde**
 
-Esse corte valida a promessa de que Jana entende correções e continuidade. A voz
-deve então transportar o mesmo fluxo, sem criar um segundo núcleo de raciocínio.
+1. busca textual e temporal com FTS5 do próprio SQLite, sem dependência externa
+   e coerente com o funcionamento local;
+2. substituir o construtor de contexto, hoje limitado a "as 30 tarefas ativas
+   mais recentes". Esse teto rígido limita tudo que depende de memória, e é a
+   busca que destrava a seção 14 dos princípios;
+3. progresso tipado — decisão, bloqueio e caminho descartado da seção 6.9 — sobre
+   a coluna `kind` que a fundação já criou;
+4. preço no consumo. A coluna `estimated_cost_usd` existe e nada a preenche. É
+   uma tabela de preços e uma multiplicação, e torna mensurável o custo do
+   contexto que as fases seguintes vão inflar.
+
+**Jana que pensa**
+
+5. priorização explicável, com importância, urgência e recomendação contextual
+   separadas conforme a seção 7.2;
+6. reaparecimento moderado de pendências (seção 15 dos princípios);
+7. contexto de tela (seção 18): o modelo hoje não recebe nada sobre o que o
+   usuário está olhando;
+8. medir o contrato real em correção, referência ambígua e progresso. É aqui que
+   o modelo mais rápido pode deixar de bastar, e a medição é entrada desta fase.
+
+**Voz de verdade**
+
+9. transcrição em streaming, interrupção automática durante a fala da Jana e
+   captura contínua entre turnos.
+
+Depois disso: documentos internos versionados, entrada de arquivos e links,
+pesquisa na web com fontes, backup e exportação, exclusão permanente e a visão
+"o que Jana sabe sobre mim".
+
+### 13.5. Risco registrado: ausência de arnês de avaliação
+
+**Estado: Em aberto**
+
+A partir da fase "Jana que pensa", quase toda capacidade é julgamento de um
+modelo. Sem um conjunto repetível de casos com resultado esperado, "a priorização
+melhorou?" é uma pergunta sem resposta e trocar de modelo vira aposta. As
+medições feitas até aqui foram pontuais e manuais.
+
+`backend/contract_tests/`, hoje opt-in e restrito ao contrato de ações, é a
+semente certa: deve crescer para uma suíte permanente que ganhe casos a cada
+capacidade nova. Este é, na avaliação registrada em 17 de agosto de 2026, o maior
+risco silencioso do projeto, e não estava previsto em nenhum dos documentos.

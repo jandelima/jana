@@ -23,25 +23,28 @@ e as decisões, limitações e estado atual estão em
 - turnos identificados e canceláveis, preparados para interrupção automática;
 - persistência SQLite da entrada, resposta, ações e uso de tokens;
 - histórico textual com cartões de ações restauráveis;
-- interface de palco único: em repouso a tela é a Jana — núcleo, a última coisa
-  que ela disse, os recibos das ações e uma linha de resumo do dia. Agenda,
-  tarefas, projetos, objetivos e registro são superfícies chamadas por fala
-  (“me mostra a agenda”) ou por ícones discretos num canto, e somem ao fechar.
-  Sem abas, sem barra lateral, sem formato de chat;
+- interface de cockpit holográfico: a Jana ocupa o centro e trilhos de
+  telemetria mostram agenda, tarefas, projetos e objetivos de forma permanente.
+  Clicar num painel — ou pedir falando (“me mostra a agenda”) — abre a
+  superfície expandida, que some com `Esc` ou clique fora. Painéis de vidro
+  sobre um campo atmosférico, com parallax do ponteiro e um núcleo que reage à
+  fase da voz. Sem abas, sem barra lateral, sem formato de chat;
 - ações incompletas viram pendências de esclarecimento em vez de derrubar o turno;
 - timeout, retentativas e mensagens explicáveis nas chamadas ao provedor;
 - testes automatizados do fluxo principal e do contrato de ações.
 
-Busca, memória semântica, relações muitos-para-muitos, recorrências completas,
-custo monetário e pesquisa na internet ainda não foram implementados.
+- recorrência real de agenda: regra RRULE do RFC 5545, expandida sob demanda,
+  com cancelamento de uma ocorrência sem desfazer a série;
+- relações muitos-para-muitos entre registros e contextos, guardando como cada
+  vinculação foi feita;
+- schema versionado por migrações do Alembic.
 
-Atenção a uma limitação enganosa: pedir que um compromisso se repita ("é toda
-segunda") faz a Jana **dizer** que registrou a recorrência, mas ela apenas grava
-um texto no evento. Nenhuma ocorrência futura é criada. Veja a seção 13.2 da
-especificação técnica. A voz
-atual é por turnos: o áudio de entrada é transmitido continuamente e a resposta
-é reproduzida à medida que chega, mas ainda não há transcrição parcial nem
-interrupção automática ao detectar que o usuário voltou a falar.
+Busca, memória semântica, lembretes, custo monetário e pesquisa na internet ainda
+não foram implementados.
+
+A voz atual é por turnos: o áudio de entrada é transmitido continuamente e a
+resposta é reproduzida à medida que chega, mas ainda não há transcrição parcial
+nem interrupção automática ao detectar que o usuário voltou a falar.
 
 ## Preparação local
 
@@ -81,8 +84,12 @@ esse modo exige Application Default Credentials.
 Em um terminal, na raiz:
 
 ```bash
-.venv/bin/uvicorn jana.main:app --reload --app-dir backend/src --port 8010
+.venv/bin/uvicorn jana.main:create_app --factory --reload --app-dir backend/src --port 8010
 ```
+
+A fábrica (`--factory`) é obrigatória: `jana.main` não cria mais a aplicação no
+nível do módulo, para que importar o pacote não abra o banco nem rode migrações
+como efeito colateral.
 
 Em outro terminal:
 
@@ -123,8 +130,19 @@ JANA_RUN_GEMINI_CONTRACT=1 ../.venv/bin/pytest -q contract_tests
 - Para começar sem dados, basta não copiar o banco; Jana criará outro.
 - Para transportar o estado atual, copie `data/jana.db` separadamente por um meio
   privado, com a aplicação parada. Não o publique no GitHub.
-- Não há migrações de banco neste incremento; as tabelas são criadas no início
-  da aplicação.
+- O schema é controlado por migrações do Alembic, aplicadas automaticamente ao
+  iniciar a aplicação.
+- O histórico de migrações foi colapsado num baseline único em 17 de agosto de
+  2026, descartando os dados dos testes iniciais. A partir daqui as migrações
+  preservam dados: se você já tem um banco anterior a essa data, ele não é mais
+  compatível e deve ser recriado.
+- Para inspecionar ou gerar migrações manualmente:
+
+```bash
+cd backend
+../.venv/bin/alembic current
+../.venv/bin/alembic upgrade head --sql   # revisa o SQL sem aplicar
+```
 
 ## Estrutura
 
