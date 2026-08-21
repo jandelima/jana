@@ -15,3 +15,6 @@ node_modules/
 dist/
 .vite/
 *.tsbuildinfo
+
+# Ferramentas locais de depuração, não fazem parte do produto.
+.codex-browser-cdp.js
