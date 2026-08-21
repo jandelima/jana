@@ -3,13 +3,12 @@ from fastapi import FastAPI
 from jana.api import create_api_router
 from jana.config import Settings, get_settings
 from jana.database import (
-    Base,
     create_database_engine,
     create_session_factory,
-    migrate_legacy_schema,
     session_dependency,
 )
 from jana.interpreter import GeminiInterpreter, MissingApiKeyInterpreter
+from jana.migrations_runner import apply_migrations
 from jana.service import InteractionService
 from jana.voice import (
     GeminiAudioTranscriber,
@@ -29,8 +28,10 @@ def create_app(
 ) -> FastAPI:
     settings = settings or get_settings()
     engine = create_database_engine(settings)
-    migrate_legacy_schema(engine)
-    Base.metadata.create_all(engine)
+    # O schema passa a ser propriedade das migrações. `create_all` foi removido
+    # de propósito: com ele, um modelo alterado e uma migração esquecida
+    # produziriam bancos diferentes em máquinas diferentes, sem aviso.
+    apply_migrations(engine)
     session_factory = create_session_factory(engine)
     get_session = session_dependency(session_factory)
 
@@ -82,4 +83,8 @@ def create_app(
     return app
 
 
-app = create_app()
+# Deliberadamente não existe `app = create_app()` no nível do módulo. Criar a
+# aplicação no import abria o banco, rodava migrações e criava `data/jana.db`
+# como efeito colateral de simplesmente importar `jana.main` — inclusive durante
+# a coleta dos testes, que passaram a criar um banco paralelo em `backend/data`.
+# O servidor usa a fábrica: `uvicorn jana.main:create_app --factory`.

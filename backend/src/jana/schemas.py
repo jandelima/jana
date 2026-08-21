@@ -1,11 +1,12 @@
 import json
 from datetime import datetime
 from typing import Annotated, Any, Literal
-from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, BeforeValidator, Field
 
-DEFAULT_TIMEZONE = ZoneInfo("America/Sao_Paulo")
+from jana.recurrence import InvalidRecurrence, build_rrule, parse_phrase
+from jana.timeconv import DEFAULT_TIMEZONE
+from jana.timeconv import parse_datetime as _coerce_datetime
 
 # Salvaguarda contra degeneração do modelo: já observamos um título com milhares
 # de palavras repetidas. Truncar aqui evita poluir o banco e a interface.
@@ -13,37 +14,8 @@ MAX_TITLE = 300
 MAX_TEXT = 8_000
 
 _EMPTY = {"", "none", "null", "n/a", "nao se aplica", "não se aplica", "-"}
-_FALLBACK_FORMATS = ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d")
 
-
-def _coerce_datetime(value: Any) -> datetime | None:
-    """Aceita o que o modelo realmente devolve, não só ISO 8601 perfeito.
-
-    Datas sem fuso são interpretadas no fuso padrão da Jana, conforme a seção
-    6.4 da especificação. Valores irrecuperáveis viram ``None`` para que a ação
-    seja proposta com pendência, em vez de derrubar o plano inteiro.
-    """
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        parsed = value
-    else:
-        raw = str(value).strip()
-        if raw.casefold() in _EMPTY:
-            return None
-        raw = raw.removesuffix("Z") + "+00:00" if raw.endswith("Z") else raw
-        try:
-            parsed = datetime.fromisoformat(raw)
-        except ValueError:
-            for fmt in _FALLBACK_FORMATS:
-                try:
-                    parsed = datetime.strptime(raw, fmt)
-                    break
-                except ValueError:
-                    continue
-            else:
-                return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=DEFAULT_TIMEZONE)
+__all__ = ["DEFAULT_TIMEZONE"]
 
 
 def _coerce_text(limit: int):
@@ -106,6 +78,7 @@ FIELD_LABELS = {
     "starts_at": "o horário de início",
     "content": "o conteúdo do progresso",
     "target": "qual item você quis dizer",
+    "recurrence": "como exatamente ele se repete",
 }
 
 
@@ -118,12 +91,50 @@ class ProposedAction(BaseModel):
     scheduled_for: LenientDatetime = None
     starts_at: LenientDatetime = None
     ends_at: LenientDatetime = None
+    # Frase original do usuário sobre repetição. Serve como procedência e como
+    # entrada da rede de segurança; não é a regra.
     recurrence: ShortText = None
+    # Regra estruturada. O modelo propõe, o backend valida e converte em RRULE.
+    recurrence_freq: ShortText = None
+    recurrence_interval: int | None = None
+    recurrence_byday: ShortText = None
+    recurrence_count: int | None = None
+    recurrence_until: LenientDatetime = None
     target_hint: ShortText = None
     target_id: ShortText = None
     status: ShortText = None
     confidence: float = Field(default=0.5, ge=0, le=1)
     requires_confirmation: bool = False
+
+    def resolved_rrule(self) -> str | None:
+        """RRULE derivado desta ação, ou ``None`` se não houver recorrência.
+
+        Levanta ``InvalidRecurrence`` quando há intenção clara de repetição que
+        não pôde virar regra — o que vira pendência, nunca uma afirmação falsa.
+        """
+        if self.recurrence_freq:
+            return build_rrule(
+                self.recurrence_freq,
+                interval=self.recurrence_interval,
+                byday=self.recurrence_byday,
+                count=self.recurrence_count,
+                until=self.recurrence_until,
+            )
+        if self.recurrence:
+            rule = parse_phrase(self.recurrence)
+            if rule:
+                return rule
+            raise InvalidRecurrence(
+                f"Não consegui transformar “{self.recurrence}” numa regra de repetição."
+            )
+        return None
+
+    def recurrence_problem(self) -> str | None:
+        try:
+            self.resolved_rrule()
+        except InvalidRecurrence as exc:
+            return str(exc)
+        return None
 
     def missing_fields(self) -> list[str]:
         """Campos essenciais que faltam para esta ação poder ser executada.
@@ -143,6 +154,11 @@ class ProposedAction(BaseModel):
             missing.append("content")
         if self.kind in _TARGETED_KINDS and not (self.target_id or self.target_hint):
             missing.append("target")
+        # Repetição pedida que o backend não sabe cumprir é pendência, não um
+        # detalhe a ignorar: sem isto a Jana volta a afirmar que o compromisso
+        # se repete enquanto grava apenas uma linha solta.
+        if self.kind in {"create_event", "update_event"} and self.recurrence_problem():
+            missing.append("recurrence")
         return missing
 
     def missing_description(self) -> str:
@@ -247,7 +263,17 @@ def gemini_plan_schema() -> dict:
     """
     action = {
         "type": "object",
-        "propertyOrdering": _REQUIRED_ACTION_FIELDS + ["description", "recurrence", "target_id"],
+        "propertyOrdering": _REQUIRED_ACTION_FIELDS
+        + [
+            "description",
+            "recurrence",
+            "recurrence_freq",
+            "recurrence_interval",
+            "recurrence_byday",
+            "recurrence_count",
+            "recurrence_until",
+            "target_id",
+        ],
         "properties": {
             "kind": {"type": "string", "enum": list(ActionKind.__args__)},
             "title": {
@@ -286,7 +312,41 @@ def gemini_plan_schema() -> dict:
             "description": {"type": "string", "description": "Detalhe opcional."},
             "recurrence": {
                 "type": "string",
-                "description": 'Recorrência em texto, ex. "toda quinta". "" se não houver.',
+                "description": (
+                    'Frase original do usuário sobre repetição, ex. "toda quinta". '
+                    '"" se não houver. Preencha também os campos recurrence_* '
+                    "sempre que houver repetição."
+                ),
+            },
+            "recurrence_freq": {
+                "type": "string",
+                "enum": ["", "DAILY", "WEEKLY", "MONTHLY", "YEARLY"],
+                "description": (
+                    "Frequência da repetição. Obrigatória sempre que o usuário disser "
+                    'que algo se repete. "" quando o compromisso for único.'
+                ),
+            },
+            "recurrence_interval": {
+                "type": "integer",
+                "description": (
+                    'A cada quantos períodos. 1 para "toda semana", '
+                    '2 para "a cada duas semanas".'
+                ),
+            },
+            "recurrence_byday": {
+                "type": "string",
+                "description": (
+                    "Dias da semana em WEEKLY, separados por vírgula: MO,TU,WE,TH,FR,SA,SU. "
+                    '"" nas demais frequências.'
+                ),
+            },
+            "recurrence_count": {
+                "type": "integer",
+                "description": "Número total de repetições, quando o usuário disser um limite.",
+            },
+            "recurrence_until": {
+                "type": "string",
+                "description": f"Data final da repetição, quando houver. {_ISO_HINT}",
             },
             "target_id": {
                 "type": "string",
@@ -382,12 +442,25 @@ class TaskSummary(BaseModel):
 
 
 class EventSummary(BaseModel):
+    """Uma ocorrência concreta da agenda.
+
+    Séries recorrentes não existem como linhas: são expandidas na leitura. Para
+    um evento único, ``id`` continua sendo o identificador da entidade, de modo
+    que o PATCH existente segue funcionando. Para uma ocorrência de série, ``id``
+    é composto e a alteração precisa dizer se afeta uma data ou a regra inteira.
+    """
+
     id: str
+    series_id: str
+    occurrence_start: datetime | None = None
+    recurring: bool = False
+    overridden: bool = False
     title: str
     description: str | None
     starts_at: datetime
     ends_at: datetime | None
     recurrence: str | None
+    rrule: str | None = None
     status: str
     created_at: datetime
 
@@ -408,23 +481,42 @@ class ObjectiveSummary(BaseModel):
     created_at: datetime
 
 
+class ContextRef(BaseModel):
+    """Uma ponta de aresta, como a interface precisa vê-la."""
+
+    type: str
+    id: str
+    role: str
+    origin: str
+    rationale: str | None = None
+    confidence: float = 1.0
+
+
 class ProgressSummary(BaseModel):
     id: str
     content: str
-    task_id: str | None
-    project_id: str | None
-    objective_id: str | None
+    kind: str
+    # Substitui os antigos task_id/project_id/objective_id: um relato pode
+    # pertencer a vários contextos ao mesmo tempo, conforme a seção 6.11.
+    contexts: list[ContextRef] = Field(default_factory=list)
     created_at: datetime
 
 
 class EntityPatch(BaseModel):
+    """Alteração vinda da interface.
+
+    As datas usam o mesmo coercitor tolerante do contrato da IA: um cliente pode
+    mandar hora civil sem fuso, e ela é interpretada no fuso padrão da Jana antes
+    de chegar à persistência, que só aceita datetime consciente.
+    """
+
     title: str | None = Field(default=None, max_length=300)
     description: str | None = None
     status: str | None = None
-    due_at: datetime | None = None
-    scheduled_for: datetime | None = None
-    starts_at: datetime | None = None
-    ends_at: datetime | None = None
+    due_at: LenientDatetime = None
+    scheduled_for: LenientDatetime = None
+    starts_at: LenientDatetime = None
+    ends_at: LenientDatetime = None
 
 
 class ActionMutationResponse(BaseModel):

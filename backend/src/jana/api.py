@@ -1,4 +1,16 @@
-from fastapi import APIRouter, Cookie, Depends, File, HTTPException, Response, UploadFile, status
+from datetime import datetime, timedelta
+
+from fastapi import (
+    APIRouter,
+    Cookie,
+    Depends,
+    File,
+    HTTPException,
+    Query,
+    Response,
+    UploadFile,
+    status,
+)
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
@@ -7,13 +19,13 @@ from jana import auth
 from jana.config import Settings
 from jana.models import (
     ActionRecord,
-    CalendarEvent,
     Interaction,
     Objective,
     ProgressEntry,
     Project,
     Task,
     UsageRecord,
+    utc_now,
 )
 from jana.schemas import (
     ActionMutationResponse,
@@ -30,6 +42,7 @@ from jana.schemas import (
     TaskSummary,
 )
 from jana.service import InteractionService
+from jana.timeconv import ensure_utc
 from jana.voice import Synthesizer, Transcriber
 
 
@@ -218,12 +231,39 @@ def create_api_router(
         ]
 
     @router.get("/events", response_model=list[EventSummary], dependencies=[Depends(require_auth)])
-    def list_events(session: Session = Depends(get_session)) -> list[CalendarEvent]:
-        return list(
-            session.scalars(
-                select(CalendarEvent).order_by(CalendarEvent.starts_at.asc()).limit(250)
-            )
+    def list_events(
+        days_back: int = Query(default=30, ge=0, le=365),
+        days_ahead: int = Query(default=180, ge=1, le=730),
+        session: Session = Depends(get_session),
+    ) -> list[EventSummary]:
+        """Ocorrências dentro de uma janela finita.
+
+        A janela não é enfeite: uma regra sem data final gera infinitas datas, e
+        expandir só o intervalo consultado é o que torna a recorrência viável.
+        """
+        now = utc_now()
+        return service.agenda(
+            session, now - timedelta(days=days_back), now + timedelta(days=days_ahead)
         )
+
+    @router.post(
+        "/events/{event_id}/occurrences/{occurrence_start}/cancel",
+        response_model=ActionMutationResponse,
+        dependencies=[Depends(require_auth)],
+    )
+    def cancel_occurrence(
+        event_id: str, occurrence_start: datetime, session: Session = Depends(get_session)
+    ) -> ActionMutationResponse:
+        """Cancela uma data da série sem desfazer a regra."""
+        try:
+            action = service.cancel_occurrence(session, event_id, ensure_utc(occurrence_start))
+        except LookupError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+            ) from exc
+        return ActionMutationResponse(action=service.action_schema(action))
 
     @router.get(
         "/projects", response_model=list[ProjectSummary], dependencies=[Depends(require_auth)]
@@ -242,12 +282,13 @@ def create_api_router(
     @router.get(
         "/progress", response_model=list[ProgressSummary], dependencies=[Depends(require_auth)]
     )
-    def list_progress(session: Session = Depends(get_session)) -> list[ProgressEntry]:
-        return list(
+    def list_progress(session: Session = Depends(get_session)) -> list[ProgressSummary]:
+        entries = list(
             session.scalars(
                 select(ProgressEntry).order_by(ProgressEntry.created_at.desc()).limit(250)
             )
         )
+        return service.progress_schema(session, entries)
 
     @router.patch(
         "/entities/{entity_type}/{entity_id}",

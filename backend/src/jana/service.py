@@ -10,6 +10,7 @@ from jana.interpreter import Interpreter
 from jana.models import (
     ActionRecord,
     CalendarEvent,
+    CalendarEventOverride,
     Interaction,
     Objective,
     ProgressEntry,
@@ -18,7 +19,22 @@ from jana.models import (
     UsageRecord,
     utc_now,
 )
-from jana.schemas import AppliedAction, InteractionResponse, ProposedAction
+from jana.recurrence import describe, expand
+from jana.relations import detach, link, links_for_sources
+from jana.schemas import (
+    AppliedAction,
+    ContextRef,
+    EventSummary,
+    InteractionResponse,
+    ProgressSummary,
+    ProposedAction,
+)
+from jana.timeconv import (
+    CIVIL_TIME_FIELDS,
+    DEFAULT_TIMEZONE_NAME,
+    ensure_utc,
+    to_default_timezone,
+)
 
 ENTITY_MODELS = {
     "tasks": Task,
@@ -145,6 +161,9 @@ class InteractionService:
         if inverse.get("operation") == "archive":
             entity.status = inverse["status"]
         elif inverse.get("operation") == "delete":
+            # O alvo das arestas é polimórfico, então não há ON DELETE CASCADE:
+            # sem esta limpeza, desfazer deixaria arestas apontando para o vazio.
+            detach(session, entity.__tablename__, entity.id)
             session.delete(entity)
         elif inverse.get("operation") == "restore":
             for key, value in inverse.get("values", {}).items():
@@ -201,6 +220,116 @@ class InteractionService:
             setattr(entity, key, value)
         if hasattr(entity, "updated_at"):
             entity.updated_at = utc_now()
+        session.commit()
+        return record
+
+    @staticmethod
+    def agenda(
+        session: Session, window_start: datetime, window_end: datetime
+    ) -> list[EventSummary]:
+        """A agenda da janela, com as séries recorrentes já expandidas.
+
+        Séries não são materializadas no banco: a regra é expandida aqui e as
+        sobrescritas são aplicadas por cima. Quem consome recebe ocorrências
+        concretas e não precisa saber se o evento se repete.
+        """
+        events = list(session.scalars(select(CalendarEvent).limit(500)))
+        overrides_by_event: dict[str, dict[datetime, CalendarEventOverride]] = {}
+        for override in session.scalars(
+            select(CalendarEventOverride).where(
+                CalendarEventOverride.event_id.in_([event.id for event in events] or [""])
+            )
+        ):
+            overrides_by_event.setdefault(override.event_id, {})[
+                override.occurrence_start
+            ] = override
+
+        summaries: list[EventSummary] = []
+        for event in events:
+            for item in expand(
+                series_id=event.id,
+                rule=event.rrule,
+                starts_at=event.starts_at,
+                ends_at=event.ends_at,
+                timezone_name=event.timezone,
+                title=event.title,
+                description=event.description,
+                status=event.status,
+                overrides=overrides_by_event.get(event.id),
+                window_start=window_start,
+                window_end=window_end,
+            ):
+                recurring = bool(event.rrule)
+                summaries.append(
+                    EventSummary(
+                        id=(
+                            f"{event.id}@{item.occurrence_start.isoformat()}"
+                            if recurring
+                            else event.id
+                        ),
+                        series_id=event.id,
+                        occurrence_start=item.occurrence_start if recurring else None,
+                        recurring=recurring,
+                        overridden=item.overridden,
+                        title=item.title,
+                        description=item.description,
+                        starts_at=item.starts_at,
+                        ends_at=item.ends_at,
+                        recurrence=event.recurrence,
+                        rrule=event.rrule,
+                        status=item.status,
+                        created_at=event.created_at,
+                    )
+                )
+        return sorted(summaries, key=lambda item: item.starts_at)
+
+    def cancel_occurrence(
+        self, session: Session, event_id: str, occurrence_start: datetime
+    ) -> ActionRecord:
+        """Cancela uma única data sem tocar na regra — o ``EXDATE`` do RFC 5545."""
+        event = session.get(CalendarEvent, event_id)
+        if not event:
+            raise LookupError("Compromisso não encontrado.")
+        if not event.rrule:
+            raise ValueError("Este compromisso não se repete; cancele o evento em si.")
+
+        override = session.scalar(
+            select(CalendarEventOverride).where(
+                CalendarEventOverride.event_id == event_id,
+                CalendarEventOverride.occurrence_start == occurrence_start,
+            )
+        )
+        if override:
+            override.status = "cancelled"
+        else:
+            override = CalendarEventOverride(
+                event_id=event_id, occurrence_start=occurrence_start, status="cancelled"
+            )
+            session.add(override)
+        session.flush()
+
+        interaction = Interaction(
+            original_text="Cancelamento de uma ocorrência pela interface.",
+            response_text="Ocorrência cancelada.",
+            status="completed",
+            completed_at=utc_now(),
+        )
+        session.add(interaction)
+        session.flush()
+        record = ActionRecord(
+            interaction_id=interaction.id,
+            kind="cancel_occurrence",
+            status="applied",
+            confidence=1,
+            entity_type="calendar_event_overrides",
+            entity_id=override.id,
+            payload={
+                "event_id": event_id,
+                "occurrence_start": occurrence_start.isoformat(),
+            },
+            inverse_payload={"operation": "delete"},
+        )
+        session.add(record)
         session.commit()
         return record
 
@@ -323,6 +452,7 @@ class InteractionService:
         self, session: Session, record: ActionRecord, action: ProposedAction
     ) -> None:
         entity = None
+        progress_target = None
         if action.kind.startswith("create_"):
             duplicate = self._find_duplicate(session, action)
             if duplicate:
@@ -338,12 +468,17 @@ class InteractionService:
                 scheduled_for=action.scheduled_for,
             )
         elif action.kind == "create_event":
+            rule = action.resolved_rrule()
             entity = CalendarEvent(
                 title=action.title or "Evento sem título",
                 description=action.description,
                 starts_at=action.starts_at or datetime.now().astimezone(),
                 ends_at=action.ends_at,
-                recurrence=action.recurrence,
+                timezone=DEFAULT_TIMEZONE_NAME,
+                rrule=rule,
+                # Derivada da regra, nunca copiada da fala do modelo: a
+                # interface só pode mostrar aquilo que o backend cumpre.
+                recurrence=describe(rule),
             )
         elif action.kind == "create_project":
             entity = Project(
@@ -354,13 +489,8 @@ class InteractionService:
                 title=action.title or "Objetivo sem título", description=action.description
             )
         elif action.kind == "add_progress":
-            target = self._resolve_entity(session, action)
-            entity = ProgressEntry(
-                content=action.content or "",
-                task_id=target.id if isinstance(target, Task) else None,
-                project_id=target.id if isinstance(target, Project) else None,
-                objective_id=target.id if isinstance(target, Objective) else None,
-            )
+            progress_target = self._resolve_entity(session, action)
+            entity = ProgressEntry(content=action.content or "")
         else:
             entity = self._resolve_entity(session, action)
             if not entity:
@@ -390,6 +520,23 @@ class InteractionService:
             session.flush()
             record.entity_type = entity.__tablename__
             record.entity_id = entity.id
+            if progress_target is not None:
+                # A procedência do vínculo é exigida pela seção 6.8: depois é
+                # preciso poder responder por que a Jana ligou este relato aqui.
+                link(
+                    session,
+                    source_type="progress_entries",
+                    source_id=entity.id,
+                    target=progress_target,
+                    role="progress_of",
+                    origin="ai_resolved",
+                    rationale=(
+                        f"Resolvido por identificador ({action.target_id})."
+                        if action.target_id
+                        else f"Resolvido por nome a partir de “{action.target_hint}”."
+                    ),
+                    confidence=action.confidence,
+                )
             if action.kind.startswith("create_") or action.kind == "add_progress":
                 if isinstance(entity, ProgressEntry):
                     record.inverse_payload = {"operation": "delete"}
@@ -470,8 +617,12 @@ class InteractionService:
             "scheduled_for": action.scheduled_for,
             "starts_at": action.starts_at,
             "ends_at": action.ends_at,
-            "recurrence": action.recurrence,
         }
+        if isinstance(entity, CalendarEvent):
+            rule = action.resolved_rrule()
+            if rule:
+                values["rrule"] = rule
+                values["recurrence"] = describe(rule)
         if action.title is not None:
             values["name" if isinstance(entity, Project) else "title"] = action.title
         return {
@@ -491,9 +642,22 @@ class InteractionService:
 
     @staticmethod
     def _coerce_datetime(key: str, value: Any) -> Any:
-        if value is not None and key.endswith(("_at", "_for")) and isinstance(value, str):
-            return datetime.fromisoformat(value)
-        return value
+        """Reconstrói um datetime gravado em ``inverse_payload`` para desfazer a ação.
+
+        Registros anteriores à normalização de fuso guardaram ISO sem
+        deslocamento. Um valor ingênuo aqui é sempre relido como a base em que
+        foi escrito: hora civil para campos de agenda e prazo, UTC para os
+        carimbos de auditoria. Sem isso, desfazer uma ação antiga gravaria a hora
+        errada — ou seria rejeitado pela persistência, que exige fuso.
+        """
+        if value is None or not isinstance(value, str) or not key.endswith(("_at", "_for")):
+            return value
+        parsed = datetime.fromisoformat(value)
+        if parsed.tzinfo:
+            return parsed
+        return (
+            to_default_timezone(parsed) if key in CIVIL_TIME_FIELDS else ensure_utc(parsed)
+        )
 
     def _record_usage(
         self, session: Session, interaction_id: str, provider: str, model: str, usage: dict
@@ -517,6 +681,31 @@ class InteractionService:
                 raw_usage=usage,
             )
         )
+
+    @staticmethod
+    def progress_schema(session: Session, entries: list[ProgressEntry]) -> list[ProgressSummary]:
+        """Monta os relatos com seus contextos numa consulta só, sem N+1."""
+        grouped = links_for_sources(session, "progress_entries", [item.id for item in entries])
+        return [
+            ProgressSummary(
+                id=entry.id,
+                content=entry.content,
+                kind=entry.kind,
+                created_at=entry.created_at,
+                contexts=[
+                    ContextRef(
+                        type=edge.target_type,
+                        id=edge.target_id,
+                        role=edge.role,
+                        origin=edge.origin,
+                        rationale=edge.rationale,
+                        confidence=edge.confidence,
+                    )
+                    for edge in grouped.get(entry.id, [])
+                ],
+            )
+            for entry in entries
+        ]
 
     @staticmethod
     def action_schema(action: ActionRecord) -> AppliedAction:
